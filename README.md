@@ -2,17 +2,31 @@
 
 Juego multijugador de células para jugar en red local. Come, crece y no te dejes comer.
 
-El servidor está escrito en Python usando solo la librería estándar: no hace falta instalar nada. Los jugadores entran desde el navegador.
+Hay dos formas de jugar. Las dos comparten la misma lógica de juego, los mismos bots y la misma IA, y están escritas en Python usando solo la librería estándar, así que no hace falta instalar nada más.
 
-> **¿Sin servidor?** También hay una [app para Linux](linux/README.md) que se instala sin sudo y juega en red local en modo P2P: si el equipo que hace de anfitrión se va, otro sigue la partida. Los comandos de administración se protegen con una contraseña.
+| | [Versión web](#versión-web-con-servidor) | [App para Linux](#app-para-linux-p2p) |
+|---|---|---|
+| **Cómo funciona** | Un equipo ejecuta `server.py` y los demás entran desde el navegador | Cada jugador instala la app; la partida pasa de un equipo a otro sin servidor fijo |
+| **Si se apaga el equipo principal** | Se acaba la partida | Otro equipo la continúa sin perder nada |
+| **Qué necesitan los jugadores** | Solo un navegador (vale cualquier sistema, también móviles) | Linux con Python 3.8+ y un navegador |
+| **Instalación** | Ninguna | `./linux/install.sh`, sin sudo |
+| **Administración** | En la terminal del servidor | Desde cualquier equipo con la clave de administración (<kbd>F2</kbd>) |
 
-## Requisitos
+Requisitos comunes: Python 3.8 o posterior y todos los jugadores en la misma red local.
 
-- Python 3.8 o posterior (o PyPy, que suele ir más rápido)
-- Un navegador moderno para cada jugador
-- Todos los jugadores en la misma red local
+### Controles
 
-## Cómo jugar
+| Tecla | Acción |
+|---|---|
+| Ratón | Mover la célula |
+| Espacio | Dividirse |
+| W | Soltar masa |
+| Rueda | Zoom |
+| F2 | Consola de administración (solo en la app de Linux) |
+
+---
+
+## Versión web (con servidor)
 
 ```bash
 python3 server.py
@@ -28,16 +42,9 @@ El servidor muestra dos direcciones al arrancar:
 - `http://localhost:8000` para jugar desde el mismo equipo
 - `http://<tu-ip>:8000` para el resto de equipos de tu red
 
-### Controles
+Funciona con PyPy, que suele ir más rápido.
 
-| Tecla | Acción |
-|---|---|
-| Ratón | Mover la célula |
-| Espacio | Dividirse |
-| W | Soltar masa |
-| Rueda | Zoom |
-
-## Opciones de arranque
+### Opciones de arranque
 
 ```bash
 python3 server.py --bots classic                  # bots de reglas fijas, sin IA
@@ -49,7 +56,7 @@ python3 server.py --password "mi clave"           # exigir clave para entrar
 python3 server.py --help                          # todas las opciones
 ```
 
-## Consola de administración
+### Consola de administración
 
 Mientras el servidor está en marcha, se pueden escribir comandos en la misma terminal. Escribe `help` para ver la lista completa. Algunos ejemplos:
 
@@ -72,7 +79,7 @@ bots 4 neural            cambiar el número de bots
 
 `<jugador>` puede ser un nombre (vale el principio), un id de `list` o un grupo: `all`, `bots` o `humans`.
 
-## Acceso
+### Acceso
 
 - **Clave de acceso:** se fija en el menú de inicio, con `--password` o con el comando `password`.
 - **IPs de confianza:** las que añadas con `trust` entran sin clave.
@@ -82,14 +89,65 @@ Los bloqueos y las IPs de confianza se guardan en `access.json`. Ese archivo no 
 
 > El juego usa HTTP sin cifrar dentro de la red local. La clave sirve para que no entre cualquiera, pero no uses una contraseña que uses en otros sitios.
 
+---
+
+## App para Linux (P2P)
+
+Cada jugador instala la app en su equipo. No hay servidor fijo: quien crea la partida hace de anfitrión y, si se cierra o se cae, el siguiente equipo continúa la partida desde la copia que todos reciben cada segundo.
+
+### Instalar (sin sudo)
+
+```bash
+./linux/install.sh
+```
+
+O con el paquete para repartir, que se crea con `./linux/build.sh`:
+
+```bash
+tar xzf maggar-linux-1.0.0.tar.gz
+cd maggar-linux-1.0.0
+./install.sh
+```
+
+Se instala en `~/.local` y aparece **Maggar.io** en el menú de aplicaciones; también se abre con la orden `maggar`. Con Chrome o Chromium el juego se abre en una ventana propia; con Firefox, en una ventana del navegador. Para desinstalar: `./linux/uninstall.sh`.
+
+### Jugar
+
+1. Uno de vosotros pulsa **Crear partida** y elige una clave para entrar (opcional), una **clave de administración** y los bots.
+2. A los demás les aparece en **Partidas en tu red**. Si no aparece, pueden usar **Conectar por IP**.
+3. Al cerrar la ventana se cierra el programa. Si eras el anfitrión, otro equipo sigue con la partida.
+
+### Administración
+
+Pulsa <kbd>F2</kbd> desde cualquier equipo de la partida, escribe la clave de administración y usa los mismos comandos que en la versión web, además de:
+
+```text
+peers                    equipos de la partida y cuál es el anfitrión
+adminpass nueva          cambiar la clave de administración para todos
+```
+
+La clave de administración nunca viaja por la red: cada comando va firmado con una clave que se deriva de ella y no se puede capturar y repetir. El tráfico del juego, en cambio, no va cifrado: es para jugar entre conocidos.
+
+### Más opciones
+
+```bash
+maggar --peer 192.168.1.20        # buscar partidas también en esa dirección
+maggar --train 60 --workers 4     # entrenar la IA sin ventana
+maggar --help                     # todas las opciones
+```
+
+Los detalles (puertos, cómo funciona el relevo, seguridad) están en [linux/README.md](linux/README.md).
+
+---
+
 ## Bots de IA
 
-Los bots de IA usan una red neuronal pequeña y aprenden por evolución: los cerebros que llegan más lejos se reproducen con pequeñas mutaciones. Lo aprendido se guarda en `bots_brain.json`, y siguen aprendiendo también durante las partidas normales.
+Los bots de IA usan una red neuronal pequeña y aprenden por evolución: los cerebros que llegan más lejos se reproducen con pequeñas mutaciones. Lo aprendido se guarda en `bots_brain.json`, y siguen aprendiendo también durante las partidas normales. En la app de Linux aprenden en el equipo que hace de anfitrión, y cada equipo guarda su propio archivo.
 
 Para entrenarlos sin jugadores y mucho más rápido:
 
 ```bash
-python3 server.py --train 60               # 60 minutos
+python3 server.py --train 60               # 60 minutos (en la app: maggar --train 60)
 python3 server.py --train                  # hasta pulsar Ctrl+C
 python3 server.py --train --workers 8      # usando 8 núcleos
 ```
@@ -102,8 +160,8 @@ No ejecutes a la vez el entrenamiento y una partida: los dos escriben en `bots_b
 
 | Archivo | Qué es |
 |---|---|
-| `server.py` | Servidor, lógica del juego, bots, IA y consola |
-| `index.html`, `script.js`, `styles.css` | El cliente que se abre en el navegador |
-| `bots_brain.json` | Lo que ha aprendido la IA (se crea al usarla) |
+| `server.py` | Servidor de la versión web y lógica del juego, bots, IA y comandos (la app de Linux también la usa) |
+| `index.html`, `script.js`, `styles.css` | El cliente de la versión web |
+| `linux/` | La app para Linux: instalador, nodo P2P y su ventana ([linux/README.md](linux/README.md)) |
+| `bots_brain.json` | Lo que ha aprendido la IA (se crea al usarla; en la app, en `~/.local/share/maggar`) |
 | `access.json` | Bloqueos e IPs de confianza (privado, se crea al usarlos) |
-| `linux/` | App de escritorio para Linux con P2P (ver [linux/README.md](linux/README.md)) |
