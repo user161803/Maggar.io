@@ -4,6 +4,8 @@ Juego multijugador de células para jugar en red local. Come, crece y no te deje
 
 El servidor está escrito en Python usando solo la librería estándar: no hace falta instalar nada. Los jugadores entran desde el navegador.
 
+> **¿Sin servidor?** También hay una [app para Linux](linux/README.md) que se instala sin sudo y juega en red local en modo P2P: si el equipo que hace de anfitrión se va, otro sigue la partida. Los comandos de administración se protegen con una contraseña.
+
 ## Requisitos
 
 - Python 3.8 o posterior (o PyPy, que suele ir más rápido)
@@ -104,3 +106,4 @@ No ejecutes a la vez el entrenamiento y una partida: los dos escriben en `bots_b
 | `index.html`, `script.js`, `styles.css` | El cliente que se abre en el navegador |
 | `bots_brain.json` | Lo que ha aprendido la IA (se crea al usarla) |
 | `access.json` | Bloqueos e IPs de confianza (privado, se crea al usarlos) |
+| `linux/` | App de escritorio para Linux con P2P (ver [linux/README.md](linux/README.md)) |

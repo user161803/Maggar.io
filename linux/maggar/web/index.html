@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Maggar.io</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <canvas id="game-canvas"></canvas>
+
+  <!-- HUD en juego -->
+  <div class="hud">
+    <div id="leaderboard" class="panel">
+      <h3>Clasificación</h3>
+      <ol id="lb-list"></ol>
+    </div>
+
+    <div id="stats" class="panel">
+      <span class="stat-label">Masa</span>
+      <span id="stat-mass">0</span>
+      <span id="stat-ping" class="stat-ping">–</span>
+    </div>
+
+    <div class="controls-hint">
+      <span><kbd>Espacio</kbd> dividirse</span>
+      <span><kbd>W</kbd> soltar masa</span>
+      <span><kbd>Rueda</kbd> zoom</span>
+      <span><kbd>F2</kbd> admin</span>
+    </div>
+
+    <canvas id="minimap"></canvas>
+
+    <div id="pause-banner" class="pause-banner hidden" role="status">
+      <strong>Partida en pausa</strong>
+      <span id="pause-reason"></span>
+      <small id="pause-left"></small>
+    </div>
+
+    <div id="net-banner" class="net-banner hidden" role="status">Cambiando de anfitrión…</div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <!-- Menú / sala de partidas / pantalla de muerte -->
+  <div id="ui-overlay">
+    <div class="login-card">
+      <h1 class="title">maggar<span class="dot">.</span>io</h1>
+      <p class="subtitle">Come, crece y no te dejes comer.</p>
+
+      <div id="death-panel" class="death hidden">
+        <h2>Te han comido</h2>
+        <div class="death-stats">
+          <div><strong id="d-mass">0</strong><small>masa máxima</small></div>
+          <div><strong id="d-time">0:00</strong><small>tiempo vivo</small></div>
+          <div><strong id="d-eaten">0</strong><small>células comidas</small></div>
+        </div>
+      </div>
+
+      <div class="input-group">
+        <label for="username">Tu nombre</label>
+        <input type="text" id="username" placeholder="Tu apodo…" maxlength="15" autocomplete="off">
+      </div>
+
+      <div class="input-group">
+        <label>Color de tu célula</label>
+        <div class="color-picker-row" id="color-picker">
+          <button class="color-dot active" style="--c:#3b82f6" data-color="#3b82f6" aria-label="Azul"></button>
+          <button class="color-dot" style="--c:#ef4444" data-color="#ef4444" aria-label="Rojo"></button>
+          <button class="color-dot" style="--c:#10b981" data-color="#10b981" aria-label="Verde"></button>
+          <button class="color-dot" style="--c:#f59e0b" data-color="#f59e0b" aria-label="Ámbar"></button>
+          <button class="color-dot" style="--c:#8b5cf6" data-color="#8b5cf6" aria-label="Violeta"></button>
+          <button class="color-dot" style="--c:#ec4899" data-color="#ec4899" aria-label="Rosa"></button>
+          <button class="color-dot" style="--c:#06b6d4" data-color="#06b6d4" aria-label="Cian"></button>
+          <button class="color-dot" style="--c:#f97316" data-color="#f97316" aria-label="Naranja"></button>
+        </div>
+      </div>
+
+      <!-- Sin partida: buscar o crear -->
+      <section id="lobby">
+        <h3 class="section-title">Partidas en tu red</h3>
+        <ul id="game-list" class="game-list"></ul>
+
+        <form id="join-pass" class="join-pass hidden">
+          <label for="join-password" id="join-pass-label">Clave de la partida</label>
+          <div class="inline">
+            <input type="password" id="join-password" maxlength="64" autocomplete="off" placeholder="La que te ha dado quien la creó">
+            <button type="submit" class="btn-small">Entrar</button>
+          </div>
+        </form>
+
+        <button id="btn-create-open" class="btn-play" type="button">Crear partida</button>
+
+        <form id="create-form" class="create-form hidden">
+          <div class="input-group">
+            <label for="c-name">Nombre de la partida</label>
+            <input type="text" id="c-name" maxlength="30" autocomplete="off" placeholder="Partida de…">
+          </div>
+          <div class="input-group">
+            <label for="c-pass">Clave para entrar <small>(opcional)</small></label>
+            <input type="password" id="c-pass" maxlength="64" autocomplete="off" placeholder="Vacía: entra cualquiera de tu red">
+          </div>
+          <div class="input-group">
+            <label for="c-admin">Clave de administración</label>
+            <input type="password" id="c-admin" maxlength="128" autocomplete="new-password" placeholder="Al menos 4 caracteres" required>
+            <small class="hint">Sirve para usar los comandos de admin desde cualquier equipo. No viaja por la red.</small>
+          </div>
+          <div class="two">
+            <div class="input-group">
+              <label for="c-ia">Bots de IA</label>
+              <input type="number" id="c-ia" min="0" max="50" value="6">
+            </div>
+            <div class="input-group">
+              <label for="c-classic">Bots clásicos</label>
+              <input type="number" id="c-classic" min="0" max="50" value="2">
+            </div>
+          </div>
+          <button type="submit" class="btn-play" id="btn-create">Crear y entrar</button>
+          <button type="button" class="btn-link" id="btn-create-cancel">Cancelar</button>
+        </form>
+
+        <details class="by-ip">
+          <summary>¿No aparece la partida? Conectar por IP</summary>
+          <form id="probe-form" class="inline">
+            <input type="text" id="probe-addr" placeholder="192.168.1.20" autocomplete="off">
+            <button type="submit" class="btn-small">Buscar</button>
+          </form>
+        </details>
+      </section>
+
+      <!-- Dentro de una partida -->
+      <section id="ingame" class="hidden">
+        <p class="game-line" id="game-line"></p>
+        <button class="btn-play" id="btn-play">Jugar</button>
+        <div class="row-links">
+          <button type="button" class="btn-link" id="btn-admin">Administración</button>
+          <button type="button" class="btn-link" id="btn-exit">Salir de la partida</button>
+        </div>
+      </section>
+
+      <p id="status" class="status" role="status"></p>
+      <p class="how">Mueve el ratón para guiar tu célula. Come a quien sea más pequeño que tú. Los virus verdes revientan a las células grandes.</p>
+      <p class="me-addr" id="me-addr"></p>
+    </div>
+  </div>
+
+  <!-- Consola de administración -->
+  <div id="admin" class="admin hidden" role="dialog" aria-labelledby="admin-title">
+    <div class="admin-card">
+      <div class="admin-head">
+        <h2 id="admin-title">Administración</h2>
+        <button type="button" class="btn-link" id="admin-lock">Bloquear</button>
+        <button type="button" class="admin-close" id="admin-close" aria-label="Cerrar">×</button>
+      </div>
+      <form id="admin-login" class="inline">
+        <input type="password" id="admin-password" placeholder="Clave de administración" autocomplete="off" maxlength="128">
+        <button type="submit" class="btn-small">Desbloquear</button>
+      </form>
+      <pre id="admin-out" class="admin-out"></pre>
+      <form id="admin-form" class="admin-line">
+        <span>&gt;</span>
+        <input type="text" id="admin-line" placeholder="help, list, pause 5m cenamos, kick luis…" autocomplete="off" spellcheck="false">
+      </form>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>

@@ -13,5 +13,8 @@ bots_brain.json.bak
 __pycache__/
 *.pyc
 
+# Paquetes de la app de Linux (se crean con linux/build.sh)
+linux/dist/
+
 # Si NO quieres compartir tu IA entrenada, quita el # de la línea siguiente
 # bots_brain.json

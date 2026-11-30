@@ -89,10 +89,13 @@ BOT_NAMES = [
 ]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-BRAIN_FILE = os.path.join(BASE_DIR, "bots_brain.json")
-ACCESS_FILE = os.path.join(BASE_DIR, "access.json")
-TRAIN_LOG_FILE = os.path.join(BASE_DIR, "training_log.txt")
-TRAIN_CSV_FILE = os.path.join(BASE_DIR, "training_log.csv")
+# Dónde se guardan la IA, los bloqueos y los registros. La app de Linux lo cambia a
+# ~/.local/share/maggar con la variable MAGGAR_DATA_DIR; por defecto, junto a server.py.
+DATA_DIR = os.environ.get("MAGGAR_DATA_DIR") or BASE_DIR
+BRAIN_FILE = os.path.join(DATA_DIR, "bots_brain.json")
+ACCESS_FILE = os.path.join(DATA_DIR, "access.json")
+TRAIN_LOG_FILE = os.path.join(DATA_DIR, "training_log.txt")
+TRAIN_CSV_FILE = os.path.join(DATA_DIR, "training_log.csv")
 
 lock = threading.Lock()
 PAUSE = None                # None, o {"reason", "since", "until"} mientras la partida está en pausa

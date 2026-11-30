@@ -1,0 +1,811 @@
+'use strict';
+
+// Versión de escritorio (Linux, P2P). La ventana solo habla con el nodo de este mismo equipo,
+// que se encarga de buscar partidas, conectar con el anfitrión y tomar el relevo si se va.
+
+// ───────── Elementos ─────────
+const $ = id => document.getElementById(id);
+const canvas = $('game-canvas');
+const ctx = canvas.getContext('2d');
+const minimap = $('minimap');
+const mctx = minimap.getContext('2d');
+const overlay = $('ui-overlay');
+const nameInput = $('username');
+const playBtn = $('btn-play');
+const statusEl = $('status');
+const deathPanel = $('death-panel');
+const lbList = $('lb-list');
+const massEl = $('stat-mass');
+const pingEl = $('stat-ping');
+const lobbyEl = $('lobby');
+const ingameEl = $('ingame');
+const gameList = $('game-list');
+const joinPassForm = $('join-pass');
+const joinPassInput = $('join-password');
+const createForm = $('create-form');
+const createOpenBtn = $('btn-create-open');
+const adminEl = $('admin');
+const adminOut = $('admin-out');
+const adminLine = $('admin-line');
+const adminLoginForm = $('admin-login');
+const adminPassInput = $('admin-password');
+
+// ───────── Colores del tablero ─────────
+const OUTSIDE = '#030c0e';
+const DISH = '#08191d';
+const GRID = 'rgba(150, 230, 215, 0.07)';
+const BORDER = 'rgba(110, 240, 200, 0.45)';
+const VIRUS_FILL = 'rgba(52, 211, 120, 0.88)';
+const VIRUS_EDGE = '#15803d';
+const FOOD_R = 9;
+const EJECT_R = 17;
+const TAU = Math.PI * 2;
+
+// ───────── Estado ─────────
+let W = 0, H = 0, dpr = 1;
+let worldSize = 6000;
+let playerId = null;
+let myName = 'Jugador';
+let running = false;
+let joining = false;
+let state = null;
+let lbKey = '';
+let selectedColor = '#3b82f6';
+let mouse = { x: 0, y: 0 };
+let splitQueue = 0;
+let ejectHeld = false;
+let userZoom = 1;
+let lobby = null;          // última respuesta de la sala
+let pendingGid = null;     // partida que pide clave
+let busy = false;
+const cam = { x: 3000, y: 3000, zoom: 1, ready: false };
+const view = new Map();   // id → posición interpolada {x, y, r}
+
+// ───────── Pantalla ─────────
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  const m = minimap.getBoundingClientRect();
+  minimap.width = Math.round((m.width || 160) * dpr);
+  minimap.height = Math.round((m.height || 160) * dpr);
+}
+window.addEventListener('resize', resize);
+resize();
+mouse = { x: W / 2, y: H / 2 };
+
+// ───────── Preferencias guardadas ─────────
+try {
+  nameInput.value = localStorage.getItem('maggar-name') || '';
+  const saved = localStorage.getItem('maggar-color');
+  if (saved) selectedColor = saved;
+} catch (_) { /* sin almacenamiento */ }
+
+document.querySelectorAll('.color-dot').forEach(dot => {
+  dot.classList.toggle('active', dot.dataset.color === selectedColor);
+  dot.addEventListener('click', () => {
+    document.querySelectorAll('.color-dot').forEach(d => d.classList.remove('active'));
+    dot.classList.add('active');
+    selectedColor = dot.dataset.color;
+  });
+});
+
+function savePrefs() {
+  try {
+    localStorage.setItem('maggar-name', nameInput.value.trim());
+    localStorage.setItem('maggar-color', selectedColor);
+  } catch (_) { /* sin almacenamiento */ }
+}
+
+// ───────── Red (con el nodo de este equipo) ─────────
+async function api(payload) {
+  const res = await fetch('/api', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+let toastTimer = 0;
+let lastNotice = '';
+function toast(text) {
+  if (!text || text === lastNotice) return;
+  lastNotice = text;
+  const el = $('toast');
+  el.textContent = text;
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.classList.add('hidden'); lastNotice = ''; }, 5000);
+}
+
+// ───────── Sala: buscar, crear y entrar en partidas ─────────
+function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
+
+function renderLobby(l) {
+  lobby = l;
+  $('me-addr').textContent = l.address ? `Este equipo: ${l.address}` : '';
+  const inGame = !!l.game;
+  lobbyEl.classList.toggle('hidden', inGame);
+  ingameEl.classList.toggle('hidden', !inGame);
+  if (inGame) {
+    const g = l.game;
+    $('game-line').textContent = l.role === 'connecting'
+      ? `«${g.name}»: buscando nuevo anfitrión…`
+      : `«${g.name}» · anfitrión: ${g.leader ? 'tú' : g.host} · ${plural(g.machines, 'equipo', 'equipos')}`;
+    return;
+  }
+  const items = l.games.map(g => {
+    const li = document.createElement('li');
+    const info = document.createElement('div');
+    info.className = 'g-info';
+    const name = document.createElement('strong');
+    name.textContent = (g.pw ? '🔒 ' : '') + g.name;
+    const meta = document.createElement('small');
+    meta.textContent = `${g.host} · ${plural(g.humans, 'jugador', 'jugadores')} · ${plural(g.bots, 'bot', 'bots')}`;
+    info.append(name, meta);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-small';
+    btn.textContent = 'Unirse';
+    btn.addEventListener('click', () => enter(g));
+    li.append(info, btn);
+    return li;
+  });
+  if (!items.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'Buscando partidas… Si no aparece ninguna, crea una.';
+    items.push(li);
+  }
+  const key = JSON.stringify(l.games);
+  if (gameList.dataset.key !== key) {
+    gameList.dataset.key = key;
+    gameList.replaceChildren(...items);
+  }
+  if (pendingGid && !l.games.some(g => g.gid === pendingGid)) {
+    pendingGid = null;
+    joinPassForm.classList.add('hidden');
+  }
+}
+
+async function refreshLobby() {
+  try {
+    const l = await api({ type: 'lobby' });
+    renderLobby(l);
+    toast(l.notice);
+  } catch (_) {
+    statusEl.textContent = 'El programa de Maggar.io se ha cerrado. Vuelve a abrirlo.';
+  }
+}
+
+setInterval(() => { if (!running && !busy) refreshLobby(); }, 1000);
+refreshLobby();
+
+function enterError(res) {
+  switch (res.error) {
+    case 'bad_password': {
+      joinPassForm.classList.remove('hidden');
+      joinPassInput.focus();
+      if (!joinPassInput.value) return 'Esta partida necesita una clave.';
+      return `Clave incorrecta. Te ${res.left === 1 ? 'queda 1 intento' : `quedan ${res.left} intentos`} antes de tener que esperar.`;
+    }
+    case 'too_many_attempts': return `Demasiados intentos fallidos. Espera ${res.wait} segundos.`;
+    case 'ip_banned': return res.reason || 'Tu equipo tiene prohibida la entrada a esta partida.';
+    case 'version': return res.reason;
+    default: return res.reason || 'No se ha podido entrar en la partida.';
+  }
+}
+
+async function enter(g, password = '') {
+  if (busy) return;
+  statusEl.textContent = '';
+  if (g.pw && !password) {
+    pendingGid = g.gid;
+    $('join-pass-label').textContent = `Clave de «${g.name}»`;
+    joinPassInput.value = '';
+    joinPassForm.classList.remove('hidden');
+    joinPassInput.focus();
+    return;
+  }
+  busy = true;
+  statusEl.textContent = 'Conectando…';
+  try {
+    const res = await api({ type: 'enter', gid: g.gid, password });
+    if (res.error) { statusEl.textContent = enterError(res); return; }
+    statusEl.textContent = '';
+    pendingGid = null;
+    joinPassForm.classList.add('hidden');
+    await refreshLobby();
+    playBtn.focus();
+  } catch (_) {
+    statusEl.textContent = 'No se ha podido conectar.';
+  } finally {
+    busy = false;
+  }
+}
+
+joinPassForm.addEventListener('submit', e => {
+  e.preventDefault();
+  const g = lobby && lobby.games.find(x => x.gid === pendingGid);
+  if (g) enter(g, joinPassInput.value);
+});
+
+createOpenBtn.addEventListener('click', () => {
+  createForm.classList.remove('hidden');
+  createOpenBtn.classList.add('hidden');
+  const n = nameInput.value.trim();
+  $('c-name').placeholder = n ? `Partida de ${n}` : 'Partida de…';
+  $('c-name').focus();
+});
+$('btn-create-cancel').addEventListener('click', () => {
+  createForm.classList.add('hidden');
+  createOpenBtn.classList.remove('hidden');
+});
+
+createForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  if (busy) return;
+  const admin = $('c-admin').value;
+  if (admin.length < 4) {
+    statusEl.textContent = 'La clave de administración necesita al menos 4 caracteres.';
+    $('c-admin').focus();
+    return;
+  }
+  busy = true;
+  $('btn-create').disabled = true;
+  statusEl.textContent = 'Creando la partida…';
+  const n = nameInput.value.trim();
+  try {
+    const res = await api({
+      type: 'create',
+      name: $('c-name').value.trim() || (n ? `Partida de ${n}` : ''),
+      password: $('c-pass').value,
+      adminPassword: admin,
+      ia: Number($('c-ia').value) || 0,
+      classic: Number($('c-classic').value) || 0,
+    });
+    if (res.error) { statusEl.textContent = res.reason || 'No se ha podido crear la partida.'; return; }
+    statusEl.textContent = '';
+    $('c-admin').value = '';
+    $('c-pass').value = '';
+    createForm.classList.add('hidden');
+    createOpenBtn.classList.remove('hidden');
+    await refreshLobby();
+    playBtn.focus();
+  } catch (_) {
+    statusEl.textContent = 'No se ha podido crear la partida.';
+  } finally {
+    busy = false;
+    $('btn-create').disabled = false;
+  }
+});
+
+$('probe-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const addr = $('probe-addr').value.trim();
+  if (!addr) return;
+  const res = await api({ type: 'probe', addr });
+  statusEl.textContent = res.error ? res.reason : `Buscando en ${addr}… Si hay una partida, aparecerá en la lista.`;
+});
+
+$('btn-exit').addEventListener('click', async () => {
+  playerId = null;
+  deathPanel.classList.add('hidden');
+  playBtn.textContent = 'Jugar';
+  await api({ type: 'exitgame' });
+  setTimeout(refreshLobby, 400);
+});
+
+// ───────── Jugar ─────────
+async function play() {
+  if (joining || !lobby || !lobby.game) return;
+  joining = true;
+  playBtn.disabled = true;
+  statusEl.textContent = '';
+  const name = nameInput.value.trim() || 'Jugador';
+  savePrefs();
+
+  try {
+    const res = await api({ type: 'join', id: playerId, name, color: selectedColor });
+    if (res.error === 'banned' || res.error === 'ip_banned') {
+      statusEl.textContent = res.reason || 'No puedes entrar en esta partida.';
+      return;
+    }
+    if (res.error) {
+      statusEl.textContent = 'La partida está cambiando de anfitrión. Prueba otra vez en un momento.';
+      return;
+    }
+    playerId = res.id;
+    myName = res.name || name;
+    worldSize = res.world || worldSize;
+    view.clear();
+    state = null;
+    cam.ready = false;
+    overlay.classList.add('hidden');
+    document.body.classList.add('playing');
+    running = true;
+    netLoop();
+  } catch (_) {
+    statusEl.textContent = 'El programa de Maggar.io no responde.';
+  } finally {
+    joining = false;
+    playBtn.disabled = false;
+  }
+}
+
+async function netLoop() {
+  let failures = 0;
+  while (running) {
+    const t0 = performance.now();
+    const payload = {
+      type: 'update',
+      id: playerId,
+      split: splitQueue,
+      eject: ejectHeld,
+      vw: W / 2 / cam.zoom + 150,
+      vh: H / 2 / cam.zoom + 150,
+    };
+    if (cam.ready) {
+      payload.tx = cam.x + (mouse.x - W / 2) / cam.zoom;
+      payload.ty = cam.y + (mouse.y - H / 2) / cam.zoom;
+    }
+    splitQueue = 0;
+
+    try {
+      const res = await api(payload);
+      failures = 0;
+      if (res.id && res.id !== playerId) playerId = res.id;   // volvió a entrar con otro anfitrión
+      if (res.error === 'kicked') { showMenu(null, res.reason || 'Te han expulsado de la partida.'); return; }
+      if (res.error === 'no_game') { showMenu(null, 'Ya no estás en la partida.'); return; }
+      if (res.error) { showMenu(null, 'Has salido de la partida. Vuelve a entrar.'); return; }
+      toast(res.notice);
+      $('net-banner').classList.toggle('hidden', !res.reconnecting);
+      if (res.dead) { showMenu(res.dead); return; }
+      if (res.players) applyState(res);
+    } catch (_) {
+      if (++failures > 30) { showMenu(null, 'El programa de Maggar.io no responde.'); return; }
+      await sleep(200);
+    }
+
+    const wait = 1000 / 30 - (performance.now() - t0);
+    if (wait > 0) await sleep(wait);
+  }
+}
+
+function applyState(s) {
+  state = s;
+  updatePause(s.paused);
+  massEl.textContent = s.mass;
+  pingEl.textContent = s.net == null ? `anfitrión: tú` : `${s.net} ms · anfitrión: ${s.host}`;
+  updateLeaderboard(s.lb, s.rank, s.mass);
+}
+
+function updatePause(p) {
+  const banner = $('pause-banner');
+  banner.classList.toggle('hidden', !p);
+  document.body.classList.toggle('paused', !!p);
+  if (!p) return;
+  $('pause-reason').textContent = p.reason;
+  const left = $('pause-left');
+  if (p.left === null) {
+    left.textContent = 'Se reanudará cuando el administrador lo decida.';
+  } else {
+    const m = Math.floor(p.left / 60), sec = p.left % 60;
+    left.textContent = `Se reanuda en ${m}:${String(sec).padStart(2, '0')}`;
+  }
+}
+
+function showMenu(death, message) {
+  running = false;
+  ejectHeld = false;
+  updatePause(null);
+  $('net-banner').classList.add('hidden');
+  document.body.classList.remove('playing');
+  overlay.classList.remove('hidden');
+  statusEl.textContent = message || '';
+  if (death) {
+    $('d-mass').textContent = death.maxMass;
+    const m = Math.floor(death.time / 60), s = death.time % 60;
+    $('d-time').textContent = `${m}:${String(s).padStart(2, '0')}`;
+    $('d-eaten').textContent = death.eaten;
+    deathPanel.classList.remove('hidden');
+    playBtn.textContent = 'Jugar otra vez';
+  } else {
+    deathPanel.classList.add('hidden');
+    playBtn.textContent = 'Jugar';
+  }
+  refreshLobby();
+  playBtn.focus();
+}
+
+window.addEventListener('beforeunload', () => {
+  if (!navigator.sendBeacon) return;
+  const send = obj => navigator.sendBeacon('/api', new Blob([JSON.stringify(obj)], { type: 'application/json' }));
+  if (playerId) send({ type: 'leave', id: playerId });
+  send({ type: 'closing' });
+});
+
+// ───────── Clasificación (sin innerHTML: los nombres no pueden inyectar HTML) ─────────
+function lbRow(pos, name, score, isMe) {
+  const li = document.createElement('li');
+  if (isMe) li.className = 'me';
+  const a = document.createElement('span'); a.className = 'pos'; a.textContent = pos + '.';
+  const b = document.createElement('span'); b.className = 'name'; b.textContent = name;
+  const c = document.createElement('span'); c.className = 'score'; c.textContent = score;
+  li.append(a, b, c);
+  return li;
+}
+
+function updateLeaderboard(lb, rank, myMass) {
+  const key = JSON.stringify(lb) + rank;
+  if (key === lbKey) return;
+  lbKey = key;
+  lbList.replaceChildren();
+  lb.forEach((p, i) => lbList.append(lbRow(i + 1, p.n, p.m, p.id === playerId)));
+  if (rank > lb.length) {
+    const sep = document.createElement('li');
+    sep.className = 'sep';
+    sep.textContent = '···';
+    lbList.append(sep, lbRow(rank, myName, myMass, true));
+  }
+}
+
+// ───────── Administración ─────────
+const cmdHistory = [];
+let historyPos = 0;
+
+function adminPrint(text, cls) {
+  const span = document.createElement('span');
+  if (cls) span.className = cls;
+  span.textContent = text + '\n';
+  adminOut.append(span);
+  adminOut.scrollTop = adminOut.scrollHeight;
+}
+
+async function refreshAdminLock() {
+  try { lobby = await api({ type: 'lobby' }); } catch (_) { /* sin respuesta */ }
+  const unlocked = !!(lobby && lobby.admin);
+  adminLoginForm.classList.toggle('hidden', unlocked);
+  $('admin-lock').classList.toggle('hidden', !unlocked);
+  adminLine.disabled = !unlocked;
+  (unlocked ? adminLine : adminPassInput).focus();
+}
+
+function openAdmin() {
+  if (!lobby || !lobby.game) { statusEl.textContent = 'Entra en una partida para administrarla.'; return; }
+  ejectHeld = false;
+  adminEl.classList.remove('hidden');
+  if (!adminOut.childElementCount) {
+    adminPrint('Los comandos son los de la consola de server.py. Escribe "help" para verlos.', 'muted');
+  }
+  refreshAdminLock();
+}
+
+function closeAdmin() {
+  adminEl.classList.add('hidden');
+  if (running) canvas.focus();
+}
+
+adminLoginForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  const res = await api({ type: 'adminLogin', password: adminPassInput.value });
+  adminPassInput.value = '';
+  if (res.error) { adminPrint(res.reason, 'err'); adminPassInput.focus(); return; }
+  adminPrint('Comandos de administración desbloqueados.', 'muted');
+  refreshAdminLock();
+});
+
+$('admin-lock').addEventListener('click', async () => {
+  await api({ type: 'adminLogout' });
+  adminPrint('Comandos de administración bloqueados.', 'muted');
+  refreshAdminLock();
+});
+
+$('admin-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const line = adminLine.value.trim();
+  if (!line) return;
+  cmdHistory.push(line);
+  historyPos = cmdHistory.length;
+  adminLine.value = '';
+  adminPrint('> ' + line, 'cmd');
+  adminLine.disabled = true;
+  try {
+    const res = await api({ type: 'admin', line });
+    adminPrint(res.out || '(sin respuesta)', /^Error|^Locked/.test(res.out || '') ? 'err' : '');
+  } catch (_) {
+    adminPrint('Error: el programa no responde.', 'err');
+  }
+  adminLine.disabled = false;
+  adminLine.focus();
+  if (/^adminpass\b/i.test(line)) refreshAdminLock();
+});
+
+adminLine.addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp' && historyPos > 0) {
+    adminLine.value = cmdHistory[--historyPos];
+    e.preventDefault();
+  } else if (e.key === 'ArrowDown') {
+    historyPos = Math.min(cmdHistory.length, historyPos + 1);
+    adminLine.value = cmdHistory[historyPos] || '';
+    e.preventDefault();
+  }
+});
+
+$('admin-close').addEventListener('click', closeAdmin);
+$('btn-admin').addEventListener('click', openAdmin);
+
+// ───────── Controles ─────────
+window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+canvas.addEventListener('touchmove', e => {
+  const t = e.touches[0];
+  if (t) { mouse.x = t.clientX; mouse.y = t.clientY; }
+  e.preventDefault();
+}, { passive: false });
+
+window.addEventListener('keydown', e => {
+  if (e.key === 'F2') {
+    e.preventDefault();
+    if (adminEl.classList.contains('hidden')) openAdmin(); else closeAdmin();
+    return;
+  }
+  if (!adminEl.classList.contains('hidden')) {
+    if (e.key === 'Escape') closeAdmin();
+    return;                      // escribiendo en la consola: no mover la célula
+  }
+  if (!running) {
+    if (e.key === 'Enter' && e.target === nameInput && lobby && lobby.game) play();
+    return;
+  }
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (!e.repeat) splitQueue = Math.min(4, splitQueue + 1);
+  } else if (e.code === 'KeyW') {
+    ejectHeld = true;
+  }
+});
+window.addEventListener('keyup', e => { if (e.code === 'KeyW') ejectHeld = false; });
+window.addEventListener('blur', () => { ejectHeld = false; });
+window.addEventListener('wheel', e => {
+  if (!running || !adminEl.classList.contains('hidden')) return;
+  userZoom = Math.min(1.8, Math.max(0.45, userZoom * Math.exp(-e.deltaY * 0.0012)));
+}, { passive: true });
+
+playBtn.addEventListener('click', play);
+
+// ───────── Utilidades de dibujo ─────────
+const hueCache = [];
+const hue = h => hueCache[h] || (hueCache[h] = `hsl(${h}, 85%, 62%)`);
+
+const shadeCache = new Map();
+function shade(hex) {
+  let out = shadeCache.get(hex);
+  if (!out) {
+    const n = parseInt(hex.slice(1), 16);
+    const f = 0.72;
+    const r = Math.round(((n >> 16) & 255) * f);
+    const g = Math.round(((n >> 8) & 255) * f);
+    const b = Math.round((n & 255) * f);
+    out = `rgb(${r}, ${g}, ${b})`;
+    shadeCache.set(hex, out);
+  }
+  return out;
+}
+
+function ent(id, x, y, r, k, seen) {
+  let v = view.get(id);
+  if (!v) {
+    v = { x, y, r };
+    view.set(id, v);
+  } else {
+    v.x += (x - v.x) * k;
+    v.y += (y - v.y) * k;
+    v.r += (r - v.r) * k;
+  }
+  seen.add(id);
+  return v;
+}
+
+function drawGrid(x0, x1, y0, y1) {
+  const step = 50;
+  ctx.strokeStyle = GRID;
+  ctx.lineWidth = 1 / cam.zoom;
+  ctx.beginPath();
+  const sx = Math.max(0, Math.floor(x0 / step) * step), ex = Math.min(worldSize, x1);
+  const sy = Math.max(0, Math.floor(y0 / step) * step), ey = Math.min(worldSize, y1);
+  const top = Math.max(0, y0), bottom = Math.min(worldSize, y1);
+  const left = Math.max(0, x0), right = Math.min(worldSize, x1);
+  for (let x = sx; x <= ex; x += step) { ctx.moveTo(x, top); ctx.lineTo(x, bottom); }
+  for (let y = sy; y <= ey; y += step) { ctx.moveTo(left, y); ctx.lineTo(right, y); }
+  ctx.stroke();
+}
+
+function drawVirus(v) {
+  const { x, y, r } = v;
+  const spikes = Math.max(20, Math.min(60, Math.round(r / 4)));
+  ctx.beginPath();
+  for (let i = 0; i <= spikes * 2; i++) {
+    const a = (i / (spikes * 2)) * TAU;
+    const d = i % 2 === 0 ? r : r * 0.92;
+    const px = x + Math.cos(a) * d, py = y + Math.sin(a) * d;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = VIRUS_FILL;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = VIRUS_EDGE;
+  ctx.stroke();
+}
+
+function drawCell(c) {
+  const { x, y, r } = c.v;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.fillStyle = c.fill;
+  ctx.fill();
+
+  const lw = Math.max(2, r * 0.07);
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(1, r - lw / 2), 0, TAU);
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = c.stroke;
+  ctx.stroke();
+
+  if (r * cam.zoom < 14) return;
+  const fs = Math.max(r * 0.32, 11 / cam.zoom);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.font = `800 ${fs}px "Trebuchet MS", "Segoe UI", sans-serif`;
+  ctx.lineWidth = fs * 0.14;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeText(c.name, x, y);
+  ctx.fillText(c.name, x, y);
+
+  if (c.mine || r > 45) {
+    const ms = fs * 0.55;
+    ctx.font = `700 ${ms}px "Trebuchet MS", "Segoe UI", sans-serif`;
+    ctx.lineWidth = ms * 0.14;
+    const mass = String(Math.round((r * r) / 100));
+    ctx.strokeText(mass, x, y + fs * 0.85);
+    ctx.fillText(mass, x, y + fs * 0.85);
+  }
+}
+
+function drawMinimap(mine, x0, y0, x1, y1) {
+  const w = minimap.width, h = minimap.height;
+  const s = w / worldSize;
+  mctx.setTransform(1, 0, 0, 1, 0, 0);
+  mctx.clearRect(0, 0, w, h);
+  mctx.fillStyle = 'rgba(8, 30, 36, 0.85)';
+  mctx.fillRect(0, 0, w, h);
+
+  mctx.strokeStyle = 'rgba(150, 230, 215, 0.12)';
+  mctx.lineWidth = 1;
+  mctx.beginPath();
+  for (let i = 1; i < 5; i++) {
+    const p = Math.round((w * i) / 5) + 0.5;
+    mctx.moveTo(p, 0); mctx.lineTo(p, h);
+    mctx.moveTo(0, p); mctx.lineTo(w, p);
+  }
+  mctx.stroke();
+
+  mctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  mctx.strokeRect(x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s);
+
+  mctx.fillStyle = '#ffd166';
+  for (const c of mine) {
+    mctx.beginPath();
+    mctx.arc(c.v.x * s, c.v.y * s, Math.max(2.5 * dpr, c.v.r * s), 0, TAU);
+    mctx.fill();
+  }
+}
+
+// ───────── Bucle de renderizado ─────────
+let lastT = performance.now();
+
+function frame(t) {
+  const dt = Math.min(0.1, (t - lastT) / 1000);
+  lastT = t;
+  draw(dt);
+  requestAnimationFrame(frame);
+}
+
+function draw(dt) {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = OUTSIDE;
+  ctx.fillRect(0, 0, W, H);
+  if (!state) {
+    ctx.fillStyle = DISH;
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
+
+  const k = 1 - Math.exp(-dt * 16);
+  const seen = new Set();
+
+  const cells = [];
+  for (const p of state.players) {
+    const fill = p.c, stroke = shade(p.c), mine = p.id === playerId;
+    for (const [id, x, y, r] of p.cells) {
+      cells.push({ v: ent(id, x, y, r, k, seen), fill, stroke, name: p.n, mine });
+    }
+  }
+  const viruses = state.viruses.map(([id, x, y, r]) => ({ virus: true, v: ent(id, x, y, r, k, seen) }));
+  const ejected = state.ejected.map(([id, x, y, color]) => ({ v: ent(id, x, y, EJECT_R, k, seen), color }));
+  for (const id of view.keys()) if (!seen.has(id)) view.delete(id);
+
+  // Cámara: centro de mis células y zoom según su tamaño
+  const mine = cells.filter(c => c.mine);
+  if (mine.length) {
+    let sx = 0, sy = 0, sr = 0;
+    for (const c of mine) { sx += c.v.x; sy += c.v.y; sr += c.v.r; }
+    sx /= mine.length; sy /= mine.length;
+    const base = Math.max(W / 1920, H / 1080);
+    const targetZoom = Math.pow(Math.min(64 / sr, 1), 0.4) * base * userZoom;
+    if (!cam.ready) {
+      cam.x = sx; cam.y = sy; cam.zoom = targetZoom; cam.ready = true;
+    } else {
+      const kc = 1 - Math.exp(-dt * 10);
+      cam.x += (sx - cam.x) * kc;
+      cam.y += (sy - cam.y) * kc;
+      cam.zoom += (targetZoom - cam.zoom) * (1 - Math.exp(-dt * 4));
+    }
+  }
+
+  const x0 = cam.x - W / 2 / cam.zoom, x1 = cam.x + W / 2 / cam.zoom;
+  const y0 = cam.y - H / 2 / cam.zoom, y1 = cam.y + H / 2 / cam.zoom;
+
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(cam.zoom, cam.zoom);
+  ctx.translate(-cam.x, -cam.y);
+
+  ctx.fillStyle = DISH;
+  ctx.fillRect(0, 0, worldSize, worldSize);
+  drawGrid(x0, x1, y0, y1);
+  ctx.strokeStyle = BORDER;
+  ctx.lineWidth = 6 / cam.zoom + 2;
+  ctx.strokeRect(0, 0, worldSize, worldSize);
+
+  // Comida
+  for (const [x, y, h] of state.food) {
+    if (x < x0 - FOOD_R || x > x1 + FOOD_R || y < y0 - FOOD_R || y > y1 + FOOD_R) continue;
+    ctx.beginPath();
+    ctx.arc(x, y, FOOD_R, 0, TAU);
+    ctx.fillStyle = hue(h);
+    ctx.fill();
+  }
+
+  // Masa expulsada
+  for (const e of ejected) {
+    ctx.beginPath();
+    ctx.arc(e.v.x, e.v.y, EJECT_R, 0, TAU);
+    ctx.fillStyle = e.color;
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = shade(e.color);
+    ctx.stroke();
+  }
+
+  // Células y virus, de menor a mayor para que lo grande tape a lo pequeño
+  const drawables = cells.concat(viruses).sort((a, b) => a.v.r - b.v.r);
+  for (const d of drawables) {
+    if (d.virus) drawVirus(d.v); else drawCell(d);
+  }
+
+  ctx.restore();
+  drawMinimap(mine, x0, y0, x1, y1);
+}
+
+requestAnimationFrame(frame);

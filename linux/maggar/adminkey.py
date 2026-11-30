@@ -1,0 +1,84 @@
+"""
+Firmas para los comandos de administración, solo con la librería estándar.
+
+La contraseña de administración nunca sale del equipo en el que se escribe. De ella se
+deriva una clave privada (PBKDF2) y, de esa, una clave pública. La partida guarda y reparte
+entre los equipos solo la clave pública. Cada comando lleva una firma Schnorr hecha con la
+clave privada sobre un reto de un solo uso que da el anfitrión, así que:
+
+  - nadie puede firmar comandos sin saber la contraseña;
+  - un comando capturado en la red no se puede volver a enviar (el reto ya se ha gastado);
+  - cualquier equipo que pase a ser anfitrión puede comprobar las firmas.
+
+Grupo: el primo MODP de 2048 bits del RFC 3526 (grupo 14). P es un primo seguro (P = 2Q + 1)
+y G = 4 genera el subgrupo de orden Q.
+"""
+import hashlib
+import hmac
+import secrets
+
+P = int(
+    "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD"
+    "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+    "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"
+    "83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"
+    "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA0510"
+    "15728E5A8AACAA68FFFFFFFFFFFFFFFF", 16)
+Q = (P - 1) // 2
+G = 4
+KDF_ROUNDS = 300_000          # hace caro probar contraseñas a ciegas contra la clave pública
+
+
+def new_salt():
+    return secrets.token_hex(16)
+
+
+def private_key(password, salt):
+    raw = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), KDF_ROUNDS, dklen=64)
+    return int.from_bytes(raw, "big") % (Q - 1) + 1
+
+
+def public_key(x):
+    return format(pow(G, x, P), "x")
+
+
+def _challenge_hash(r, message):
+    h = hashlib.sha256(r.to_bytes(256, "big") + message.encode("utf-8")).digest()
+    return int.from_bytes(h, "big") % Q
+
+
+def sign(x, message):
+    k = secrets.randbelow(Q - 1) + 1
+    r = pow(G, k, P)
+    e = _challenge_hash(r, message)
+    s = (k + e * x) % Q
+    return format(e, "x"), format(s, "x")
+
+
+def verify(public_hex, message, e_hex, s_hex):
+    try:
+        y, e, s = int(public_hex, 16), int(e_hex, 16), int(s_hex, 16)
+    except (TypeError, ValueError):
+        return False
+    if not (1 < y < P - 1 and pow(y, Q, P) == 1 and 0 <= e < Q and 0 <= s < Q):
+        return False
+    r = pow(G, s, P) * pow(y, Q - e, P) % P     # g^s · y^(-e)
+    return hmac.compare_digest(format(_challenge_hash(r, message), "x"), format(e, "x"))
+
+
+def admin_message(gid, nonce, line):
+    return f"maggar-admin|{gid}|{nonce}|{line}"
+
+
+# ───── Clave para entrar en la partida ─────
+# El anfitrión manda un reto y quien quiere entrar responde con un HMAC derivado de la clave,
+# así la clave no viaja por la red y no se le entrega a un «anfitrión» falso.
+JOIN_ROUNDS = 50_000
+
+
+def join_key(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), JOIN_ROUNDS)
+
+
+def join_proof(key, nonce):
+    return hmac.new(key, nonce.encode("ascii"), hashlib.sha256).hexdigest()
