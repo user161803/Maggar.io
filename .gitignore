@@ -1,0 +1,17 @@
+# Datos privados de tu servidor: IPs bloqueadas, IPs de confianza y vetos
+access.json
+access.json.tmp
+
+# Registros de entrenamiento de la IA
+training_log*.txt
+training_log*.csv
+
+# Copias de seguridad y archivos temporales
+bots_brain.json.tmp
+bots_brain.json.old
+bots_brain.json.bak
+__pycache__/
+*.pyc
+
+# Si NO quieres compartir tu IA entrenada, quita el # de la línea siguiente
+# bots_brain.json

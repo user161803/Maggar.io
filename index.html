@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Maggar.io</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <canvas id="game-canvas"></canvas>
+
+  <!-- HUD en juego -->
+  <div class="hud">
+    <div id="leaderboard" class="panel">
+      <h3>Clasificación</h3>
+      <ol id="lb-list"></ol>
+    </div>
+
+    <div id="stats" class="panel">
+      <span class="stat-label">Masa</span>
+      <span id="stat-mass">0</span>
+      <span id="stat-ping" class="stat-ping">– ms</span>
+    </div>
+
+    <div class="controls-hint">
+      <span><kbd>Espacio</kbd> dividirse</span>
+      <span><kbd>W</kbd> soltar masa</span>
+      <span><kbd>Rueda</kbd> zoom</span>
+    </div>
+
+    <canvas id="minimap"></canvas>
+
+    <div id="pause-banner" class="pause-banner hidden" role="status">
+      <strong>Partida en pausa</strong>
+      <span id="pause-reason"></span>
+      <small id="pause-left"></small>
+    </div>
+  </div>
+
+  <!-- Menú / pantalla de muerte -->
+  <div id="ui-overlay">
+    <div class="login-card">
+      <h1 class="title">maggar<span class="dot">.</span>io</h1>
+      <p class="subtitle">Come, crece y no te dejes comer.</p>
+
+      <div id="death-panel" class="death hidden">
+        <h2>Te han comido</h2>
+        <div class="death-stats">
+          <div><strong id="d-mass">0</strong><small>masa máxima</small></div>
+          <div><strong id="d-time">0:00</strong><small>tiempo vivo</small></div>
+          <div><strong id="d-eaten">0</strong><small>células comidas</small></div>
+        </div>
+      </div>
+
+      <div class="input-group">
+        <label for="username">Tu nombre</label>
+        <input type="text" id="username" placeholder="Tu apodo…" maxlength="15" autocomplete="off">
+      </div>
+
+      <div class="input-group hidden" id="password-group">
+        <label for="password">Clave de acceso</label>
+        <input type="password" id="password" placeholder="La que te ha dado quien abrió el servidor" maxlength="64" autocomplete="off">
+      </div>
+
+      <div class="input-group">
+        <label>Color de tu célula</label>
+        <div class="color-picker-row" id="color-picker">
+          <button class="color-dot active" style="--c:#3b82f6" data-color="#3b82f6" aria-label="Azul"></button>
+          <button class="color-dot" style="--c:#ef4444" data-color="#ef4444" aria-label="Rojo"></button>
+          <button class="color-dot" style="--c:#10b981" data-color="#10b981" aria-label="Verde"></button>
+          <button class="color-dot" style="--c:#f59e0b" data-color="#f59e0b" aria-label="Ámbar"></button>
+          <button class="color-dot" style="--c:#8b5cf6" data-color="#8b5cf6" aria-label="Violeta"></button>
+          <button class="color-dot" style="--c:#ec4899" data-color="#ec4899" aria-label="Rosa"></button>
+          <button class="color-dot" style="--c:#06b6d4" data-color="#06b6d4" aria-label="Cian"></button>
+          <button class="color-dot" style="--c:#f97316" data-color="#f97316" aria-label="Naranja"></button>
+        </div>
+      </div>
+
+      <button class="btn-play" id="btn-play">Jugar</button>
+      <p id="status" class="status" role="status"></p>
+
+      <p class="how">Mueve el ratón para guiar tu célula. Come a quien sea un 25&nbsp;% más pequeño que tú. Los virus verdes revientan a las células grandes.</p>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
