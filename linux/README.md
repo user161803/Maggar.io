@@ -227,13 +227,22 @@ Todo esto lo comprueba `linux/tests/test_upgrade.py`, que instala la 1.0.0 sacad
 
 ### Publicar una versión
 
-Para quien mantiene el repositorio, desde `main`, sin cambios pendientes:
+Se publica la versión que diga `VERSION` en `linux/maggar/maggar.py`. Hay dos formas de hacerlo.
+
+**Desde la web de GitHub, sin git ni terminal:**
+
+1. Si hace falta, sube primero el número de `VERSION` en `linux/maggar/maggar.py`. Se puede editar en la web: lápiz, cambiar el número y *Commit changes* en `main`.
+2. Ve a la pestaña **Actions**, elige **Publicar versión** a la izquierda y pulsa **Run workflow** con la rama `main`.
+
+**Desde una copia del repositorio**, en `main` y sin cambios pendientes:
 
 ```bash
 ./linux/release.sh 1.2.0
 ```
 
-Pasa las pruebas, sube `VERSION`, crea la etiqueta `v1.2.0` y lo sube todo. Después, GitHub Actions (`.github/workflows/release.yml`) vuelve a pasar las pruebas, crea `maggar-linux-1.2.0.tar.gz` y `SHA256SUMS` y publica la *release*. Desde ese momento, los equipos empiezan a actualizarse.
+Este script pasa las pruebas, sube `VERSION`, crea la etiqueta `v1.2.0` y lo sube todo.
+
+En los dos casos, GitHub Actions (`.github/workflows/release.yml`) pasa las pruebas, crea `maggar-linux-X.Y.Z.tar.gz` y `SHA256SUMS` y publica la *release*. Desde ese momento, los equipos empiezan a actualizarse. Si se intenta publicar dos veces la misma versión, se niega.
 
 Las pruebas también se pueden pasar a mano: `python3 -m unittest discover linux/tests`. Prueban la partida P2P (clave, comandos de admin y relevo del anfitrión) y las actualizaciones de principio a fin con un servidor local que imita a GitHub. En cada cambio a `main` se pasan solas con Python 3.8 y 3.12.
 

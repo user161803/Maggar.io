@@ -3,6 +3,8 @@
 #
 #   ./linux/release.sh 1.2.0
 #
+# (Sin copia del repositorio: en GitHub, pestaña Actions → «Publicar versión» → Run workflow.)
+#
 # Cambia VERSION, hace el commit, crea la etiqueta v1.2.0 y lo sube a main. GitHub Actions
 # (.github/workflows/release.yml) pasa las pruebas, crea el paquete y lo publica; a partir de
 # ahí, cada equipo con la app instalada se actualiza solo.

@@ -1,13 +1,25 @@
-# Publica una versión de la app de Linux al subir una etiqueta vX.Y.Z (mejor con linux/release.sh).
-# Los equipos con la app instalada la descargan e instalan solos (linux/maggar/updater.py).
+# Publica una versión de la app de Linux. Los equipos con la app instalada la descargan e
+# instalan solos (linux/maggar/updater.py). Tres formas de lanzarlo:
+#
+#   - Desde la web, sin git: pestaña Actions → «Publicar versión» → Run workflow (rama main).
+#     Publica la versión que diga VERSION en linux/maggar/maggar.py.
+#   - Subiendo una etiqueta vX.Y.Z (lo hace linux/release.sh).
+#   - Creando la release a mano en la web: se le añaden el paquete y SHA256SUMS.
 name: Publicar versión
 
 on:
+  workflow_dispatch:
   push:
     tags: ["v*.*.*"]
+  release:
+    types: [published]
 
 permissions:
   contents: write
+
+concurrency:
+  group: publicar-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   publicar:
@@ -17,15 +29,40 @@ jobs:
         with:
           fetch-depth: 0       # la prueba de actualización saca la 1.0.0 del historial
 
-      - name: La etiqueta coincide con VERSION
+      - name: Qué versión se publica
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           v=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' linux/maggar/maggar.py)
-          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
-            echo "La etiqueta $GITHUB_REF_NAME no coincide con VERSION = \"$v\" de linux/maggar/maggar.py"
+          case "$EVENT" in
+            workflow_dispatch)
+              if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+                echo "Lánzalo desde la rama main."; exit 1
+              fi
+              tag="v$v" ;;
+            release) tag="$RELEASE_TAG" ;;
+            *) tag="$GITHUB_REF_NAME" ;;
+          esac
+          if [ "$tag" != "v$v" ]; then
+            echo "La etiqueta $tag no coincide con VERSION = \"$v\" de linux/maggar/maggar.py"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Versión: $tag"
+
+      - name: ¿Ya está publicada?
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -q SHA256SUMS; then
+            echo "La versión $TAG ya está publicada. Para publicar otra, sube VERSION en linux/maggar/maggar.py."
             exit 1
           fi
 
-      - name: Pruebas (P2P y actualizaciones)
+      - name: Pruebas (P2P, sysadmin, actualizaciones)
         run: python3 -m unittest discover -v linux/tests
 
       - name: Crear el paquete
@@ -38,8 +75,13 @@ jobs:
       - name: Publicar en GitHub
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            linux/dist/maggar-linux-*.tar.gz linux/dist/SHA256SUMS \
-            --title "Maggar.io ${GITHUB_REF_NAME#v}" \
-            --generate-notes
+          files="$(ls linux/dist/maggar-linux-*.tar.gz) linux/dist/SHA256SUMS"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" $files --target "$GITHUB_SHA" \
+              --title "Maggar.io ${TAG#v}" --generate-notes
+          fi
+          echo "Publicada: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"

@@ -154,7 +154,7 @@ Para mandar en todo se usa la **clave de sysadmin de fábrica**. Se crea una vez
 
 La app se actualiza sola desde las [releases de GitHub](https://github.com/user161803/Maggar.io/releases): al abrirse, o con el botón **Reiniciar y actualizar** si la versión nueva llega mientras juegas. Antes de instalar se comprueba la suma SHA-256 y se guarda la versión anterior; `maggar --rollback` vuelve a ella y `maggar --auto-update off` desactiva las actualizaciones.
 
-Para publicar una versión nueva: `./linux/release.sh 1.2.0`. GitHub Actions pasa las pruebas, crea el paquete y lo publica.
+Para publicar una versión nueva, ve a la pestaña **Actions** de GitHub, elige **Publicar versión** y pulsa **Run workflow**; publica la versión que diga `VERSION` en `linux/maggar/maggar.py`. Desde una copia del repositorio también vale `./linux/release.sh 1.2.0`. En los dos casos, GitHub Actions pasa las pruebas, crea el paquete y lo publica.
 
 ### Más opciones
 
