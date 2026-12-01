@@ -26,6 +26,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -49,6 +50,10 @@ def fmt(v):
 
 class UpdateError(Exception):
     pass
+
+
+class NoReleases(UpdateError):
+    """GitHub no tiene todavía ninguna versión publicada (responde 404)."""
 
 
 def _check_url(url):
@@ -177,6 +182,12 @@ class Updater:
             self.status = {"state": "checking"}
         try:
             rel = json.loads(_get(self.url, 1 << 20, timeout).decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                with self.lock:
+                    self.status = {"state": "uptodate"}
+                raise NoReleases("todavía no hay ninguna versión publicada en GitHub")
+            raise UpdateError(f"GitHub respondió con un error ({e.code})")
         finally:
             self._update_state(last_check=time.time())
         version = parse_version(rel.get("tag_name"))

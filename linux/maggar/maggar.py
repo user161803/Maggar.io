@@ -157,6 +157,9 @@ def update_command(args):
     print(f"Versión instalada: {VERSION}")
     try:
         rel = upd.check(timeout=15)
+    except updater.NoReleases:
+        print("Todavía no hay ninguna versión publicada en GitHub, así que no hay nada que instalar.")
+        return
     except (updater.UpdateError, OSError, ValueError) as e:
         sys.exit(f"No se ha podido consultar GitHub: {e}")
     if rel is None:
