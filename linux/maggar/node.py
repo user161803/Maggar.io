@@ -1324,7 +1324,8 @@ class Node:
         return {"peer": self.peer, "nick": self.nick, "port": self.p2p_port, "version": self.version,
                 "role": self.role, "gid": self.config["gid"] if self.config else None, "game": game_name,
                 "policy": dict(self.policy), "uptime": int(time.time() - self.started),
-                "update": upd.get("state"), "sysadmin_keys": len(self.factory_keys)}
+                "update": upd.get("state"), "sysadmin_keys": len(self.factory_keys),
+                "keys": [adminkey.fingerprint(k) for k in self.factory_keys]}
 
     def _sys_session(self, sock, ip, first):
         if first.get("t") == "sysinfo":
@@ -1704,13 +1705,17 @@ class Node:
             threading.Timer(0.4, lambda: [c.close() for c in conns]).start()
             self._notify(f"La partida se ha separado: sigues en «{name1}».", 10)
         else:
-            # El anfitrión se va a la nueva: cede la original a los que se quedan
+            # El anfitrión se va a la nueva: cede la original a los que se quedan. Primero pasa a
+            # la nueva y después cede la original; al revés, durante un instante habría dos
+            # anfitriones de la original y este equipo podría unirse al otro por error.
             with self.lock:
                 conns = list(self.followers.values())
                 self.followers.clear()
                 epoch1 = self.epoch + 1
+                me = self._leader_public()
+            self._become_host(config2, state2, members2, 1, bots)
             handover = encode({"t": "handover", "epoch": epoch1, "config": config1, "members": members1,
-                               "state": state1, "leader": self._leader_public()})
+                               "state": state1, "leader": me})
             for c in conns:
                 if c.peer in peers2:
                     c.send({"t": "move", "ip": "", "port": self.p2p_port, "gid": config2["gid"],
@@ -1720,7 +1725,6 @@ class Node:
             time.sleep(0.4)
             for c in conns:
                 c.close()
-            self._become_host(config2, state2, members2, 1, bots)
             self._notify(moved_text, 10)
         log(f"Partida separada en «{name1}» y «{name2}».")
         return {"ok": True, "out": f"Split into «{name1}» ({len(members1)} computers, "
@@ -1731,6 +1735,9 @@ class Node:
         """Pasa a ser el anfitrión de una partida a partir de una copia (al separar partidas)."""
         with self.lock:
             self.loop_gen += 1
+            stale, self.leader_conn = self.leader_conn, None
+            if stale is not None:
+                stale.close()            # por si seguía conectado como invitado a otra partida
             live = {m["peer"] for m in members}
             with game.lock:
                 reset_world()

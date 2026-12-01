@@ -291,7 +291,9 @@ def admin_keys(args):
     print(f"\nHuella: {adminkey.fingerprint(data['pub'])}")
     print("Para que todos los equipos acepten esta clave, añade esta línea a linux/maggar/sysadmin_keys.txt")
     print("y publica una versión (las actualizaciones automáticas la llevan a todos):\n")
-    print(f"{data['pub']}  # {getpass.getuser()}, {time.strftime('%Y-%m-%d')}, {adminkey.fingerprint(data['pub'])}")
+    print(f"{data['pub']}  # sysadmin, {time.strftime('%Y-%m-%d')}, {adminkey.fingerprint(data['pub'])}")
+    print("\nOjo: esa línea solo la necesitan los equipos (en el código). La clave privada se queda en")
+    print(f"{path}; para usar la consola de sysadmin desde otro PC, copia ese archivo allí.")
 
 
 def run_admin(args):
@@ -324,8 +326,10 @@ def run_admin(args):
             except ValueError as e:
                 print(f"  {e}")
     else:
-        print(f"No tienes clave de sysadmin ({path}): podrás administrar partidas con su clave de admin")
-        print("(«login <partida>»). Para controlar toda la red, créala con: maggar --admin-keygen")
+        print(f"Este PC no tiene la clave de sysadmin ({path}).")
+        print("  · Si la creaste en otro PC, usa la consola desde allí o copia ese archivo a esta misma ruta.")
+        print("  · Si aún no tienes ninguna, créala con: maggar --admin-keygen")
+        print("Mientras tanto puedes administrar partidas con su clave de admin («login <partida>»).")
     try:
         sysconsole.run(peers, password, path, os.path.join(state_dir(), "sysadmin_history"))
     except KeyboardInterrupt:

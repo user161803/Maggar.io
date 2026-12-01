@@ -111,7 +111,7 @@ class MergeSplitTest(unittest.TestCase):
 
             # «split ana» dentro de una partida sigue siendo el comando del juego
             con.run_line('use "Leo y David"')
-            self.assertIn("Split", con.run_line("split Bea"))
+            self.assertIn("Split", con.run_line("split all"))     # (alguno estará vivo: los bots reaparecen)
             con.run_line("use")
 
             # Separar llevándose al anfitrión (A): la original sigue con B como anfitrión

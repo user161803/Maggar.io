@@ -224,8 +224,23 @@ class Network:
             if res.get("error") == "not_host" and res.get("leader"):
                 ip, port = res["leader"]["ip"] or ip, int(res["leader"]["port"])
                 continue
-            return res
+            return self.explain(res, game.get("host", "?")) if auth == "factory" else res
         raise SysError(f"No encuentro al anfitrión de «{game['name']}».")
+
+    def explain(self, res, who):
+        """Cambia los errores de clave por una explicación de qué hacer."""
+        err = res.get("error")
+        if err not in ("no_keys", "bad_signature") or self.factory_x is None:
+            return res
+        fp = adminkey.fingerprint(self.factory_pub) if self.factory_pub else "?"
+        if err == "no_keys":
+            text = (f"{who} no trae ninguna clave de sysadmin de fábrica: tiene una versión anterior a la que "
+                    f"incluye la tuya.")
+        else:
+            text = f"{who} no acepta tu clave ({fp}): tiene una versión que no la incluye."
+        text += (" Se actualizará solo la próxima vez que se abra (si ya hay publicada una versión con tu "
+                 "clave), o puedes instalarla a mano con install.sh.")
+        return dict(res, out=text)
 
     def node_request(self, node, cmd):
         if node.get("old"):
@@ -233,7 +248,7 @@ class Network:
         if self.factory_x is None:
             raise SysError("Para controlar equipos hace falta la clave de sysadmin.")
         try:
-            return self._send(node["ip"], node["port"], cmd, "factory", self.factory_x)
+            return self.explain(self._send(node["ip"], node["port"], cmd, "factory", self.factory_x), node["nick"])
         except (OSError, ValueError, ConnectionError) as e:
             raise SysError(f"No responde {node['nick']} ({e}).")
 

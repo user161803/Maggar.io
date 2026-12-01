@@ -243,7 +243,8 @@ class Console:
         self.last_nodes = nodes
         if not nodes:
             return "No se ve ningún equipo en la red (prueba «find <ip>»)."
-        rows = [f"{'#':<3} {'EQUIPO':<22} {'DIRECCIÓN':<21} {'VERSIÓN':<8} {'ESTADO':<32} LÍMITES"]
+        mine = adminkey.fingerprint(self.net.factory_pub) if self.net.factory_pub else None
+        rows = [f"{'#':<3} {'EQUIPO':<22} {'DIRECCIÓN':<21} {'VERSIÓN':<8} {'ESTADO':<32} {'TU CLAVE':<9} LÍMITES"]
         for i, n in enumerate(nodes, 1):
             if n["role"] == "leader":
                 where = f"anfitrión de «{n.get('game')}»"
@@ -254,9 +255,17 @@ class Console:
             pol = n.get("policy") or {}
             limits = [t for t, on in (("no crea", not pol.get("allow_create", True)),
                                       ("no se une", not pol.get("allow_join", True))) if on]
+            if n.get("old") or mine is None or "keys" not in n:
+                trust = "-"
+            else:
+                trust = "sí" if mine in n["keys"] else "NO"
             rows.append(f"{i:<3} {n['nick'][:22]:<22} {n['ip'] + ':' + str(n['port']):<21} "
-                        f"{n.get('version', '?'):<8} {where[:32]:<32} {', '.join(limits) or '-'}")
-        return "\n".join(rows) + f"\n({plural(len(nodes), 'equipo', 'equipos')})"
+                        f"{n.get('version', '?'):<8} {where[:32]:<32} {trust:<9} {', '.join(limits) or '-'}")
+        out = "\n".join(rows) + f"\n({plural(len(nodes), 'equipo', 'equipos')})"
+        if mine and any(n.get("keys") is not None and mine not in n["keys"] for n in nodes):
+            out += ("\nLos que dicen «NO» tienen una versión sin tu clave: se actualizarán solos la próxima vez "
+                    "que se abran (si ya hay publicada una versión con tu clave), o a mano con install.sh.")
+        return out
 
     def cmd_find(self, args, line):
         if not args:
