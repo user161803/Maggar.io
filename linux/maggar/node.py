@@ -335,6 +335,7 @@ class Node:
         self.policy = load_policy()       # lo que el sysadmin permite hacer a este equipo
         self.factory_keys = adminkey.load_factory_keys()
         self.sys_fails = {}               # ip → [fallos seguidos, bloqueado hasta]
+        self.merge_tickets = {}           # (anfitrión) permiso de un solo uso para recibir otra partida
         self.stopping = False
         self._listen(p2p_port)
         self.http = self._http(http_port)
@@ -774,6 +775,27 @@ class Node:
                     self.kicked_local[pid] = reason
             conn.close()
             self._notify(reason, 15)
+        elif t == "move":
+            # El sysadmin ha juntado o separado partidas: este equipo pasa a otra
+            with self.lock:
+                if conn is not self.leader_conn:
+                    return
+                self.leader_conn = None
+                self.role = "connecting"
+                target = (msg.get("ip") or conn.ip, int(msg["port"]), msg["gid"])
+            conn.close()
+            self._notify(str(msg.get("text") or "Cambiando de partida…"), 10)
+            threading.Thread(target=self._move_to, args=target, daemon=True).start()
+        elif t == "spawn":
+            # Al separar una partida, a este equipo le toca ser el anfitrión de la nueva
+            with self.lock:
+                if conn is not self.leader_conn:
+                    return
+                self.leader_conn = None
+            conn.close()
+            self._become_host(msg["config"], msg["state"], msg["members"], int(msg.get("epoch", 1)), msg.get("bots"))
+            self._notify(f"La partida se ha separado: ahora estás en «{msg['config']['name']}» "
+                         "y tu equipo hace de anfitrión.", 12)
         elif t == "kicked_peer":
             with self.lock:
                 if conn is not self.leader_conn:
@@ -937,6 +959,10 @@ class Node:
         sock.settimeout(5.0)
         try:
             hello = read_frame(sock)
+            if hello.get("t") == "mergein":
+                sock.sendall(encode(self._merge_in(hello, ip)))
+                sock.close()
+                return
             if hello.get("t") in ("sysinfo", "syschal"):
                 self._sys_session(sock, ip, hello)
                 return
@@ -1287,7 +1313,8 @@ class Node:
     # solo uso y la petición tiene que venir firmada sobre ese reto, con una clave de
     # sysadmin de fábrica (sysadmin_keys.txt) o, para lo que afecta solo a una partida,
     # con la clave de administración de esa partida.
-    GAME_OPS = ("admin", "gamestate", "endgame", "gamenotice")
+    FACTORY_ONLY = ("mergeprep", "mergeinto", "splitgame")     # tocan varias partidas o equipos
+    GAME_OPS = ("admin", "gamestate", "endgame", "gamenotice") + FACTORY_ONLY
     NODE_OPS = ("status", "policy", "leave", "notice", "update")
 
     def _node_public(self):
@@ -1349,7 +1376,7 @@ class Node:
                 return out
         if auth == "factory":
             ok = any(adminkey.verify(k, message, e, s) for k in self.factory_keys)
-        elif auth == "game" and op in self.GAME_OPS:
+        elif auth == "game" and op in self.GAME_OPS and op not in self.FACTORY_ONLY:
             ok = adminkey.verify(config["admin_pub"], message, e, s)
         else:
             ok = False
@@ -1384,7 +1411,7 @@ class Node:
                 players.append({"id": p["id"], "name": p["name"], "kind": p["kind"] if p["bot"] else "human",
                                 "ip": p.get("ip", ""), "mass": int(game.total_mass(p)), "cells": len(p["cells"]),
                                 "alive": bool(p["cells"]), "frozen": bool(p.get("frozen")), "god": bool(p.get("god")),
-                                "speed": p.get("speed_mult", 1.0)})
+                                "speed": p.get("speed_mult", 1.0), "peer": p.get("peer")})
             rules = {name: {"value": value, "default": game.RULE_DEFAULTS[name], "min": spec[1], "max": spec[2],
                             "desc": spec[4]} for name, value, spec in
                      ((n, v, game.RULES[n]) for n, v in game.rules_dict().items())}
@@ -1396,7 +1423,8 @@ class Node:
             data["name"] = self.config["name"]
             data["host_changes"] = self.epoch - 1
             data["machines"] = [{"nick": m.get("nick", "?"), "ip": m.get("ip") or lan_ip(), "port": m.get("port"),
-                                 "version": m.get("version", "?"), "host": m["peer"] == self.peer}
+                                 "version": m.get("version", "?"), "host": m["peer"] == self.peer,
+                                 "peer": m["peer"]}
                                 for m in sorted(self.members, key=lambda m: m["order"])]
         return {"ok": True, "data": data}
 
@@ -1477,6 +1505,262 @@ class Node:
     def _request_restart(self):
         self.restart_requested = True
 
+    # ───── Juntar y separar partidas ─────
+    # merge: el anfitrión de la partida que desaparece manda sus jugadores (con su masa) al de
+    #        la otra, con un permiso de un solo uso que da el destino, y luego todos sus equipos
+    #        se conectan allí («move»).
+    # split: el anfitrión prepara la partida nueva con los jugadores elegidos y se la da a uno
+    #        de sus equipos («spawn»); el resto de equipos elegidos se conecta a él («move»).
+    #        Si el propio anfitrión va a la nueva, cede la original a los que se quedan.
+    TIME_FIELDS = ("born", "last_eject", "next_think", "last_split", "last_split_t", "respawn_at", "last_seen")
+
+    def _too_old(self, peers=None):
+        """Equipos (de la lista) con una versión que no sabe cambiar de partida."""
+        return [m.get("nick", "?") for m in self.members
+                if (peers is None or m["peer"] in peers) and not version_at_least(m.get("version"), (1, 1, 0))]
+
+    def _member_view(self, m):
+        out = {k: v for k, v in m.items() if k != "pending_until"}
+        if m["peer"] == self.peer:
+            out["ip"] = ""
+        return out
+
+    def _sysop_mergeprep(self, cmd):
+        ticket = secrets.token_hex(16)
+        with self.lock:
+            now = time.monotonic()
+            self.merge_tickets = {t: exp for t, exp in self.merge_tickets.items() if exp > now}
+            self.merge_tickets[ticket] = now + 60
+            name = str(cmd.get("name") or "").strip()[:30]
+            if name:
+                self.config = dict(self.config, name=name)
+        return {"ok": True, "data": {"ticket": ticket}}
+
+    def _sysop_mergeinto(self, cmd):
+        dest = cmd.get("dest") or {}
+        with self.lock:
+            if dest.get("gid") == self.config["gid"]:
+                return {"ok": False, "out": "A game can't be merged into itself."}
+            old = self._too_old()
+            name = self.config["name"]
+            members = [self._member_view(m) for m in self.members]
+            for m in members:
+                if not m["ip"]:
+                    m["ip"] = lan_ip()
+        if old:
+            return {"ok": False, "out": f"These computers have an old version and can't move: {', '.join(old)}."}
+        with game.lock:
+            clock = game.clock()
+            humans = [{k: v for k, v in p.items() if k != "genome"} for p in game.players.values() if not p["bot"]]
+        try:
+            sock = dial(dest["ip"], int(dest["port"]), timeout=5.0)
+            try:
+                sock.sendall(encode({"t": "mergein", "gid": dest["gid"], "ticket": dest.get("ticket"),
+                                     "clock": clock, "players": humans, "members": members, "from": name}))
+                reply = read_frame(sock)
+            finally:
+                sock.close()
+        except (OSError, ValueError, ConnectionError, KeyError) as e:
+            return {"ok": False, "out": f"Couldn't reach the other game's host ({e})."}
+        if not reply.get("ok"):
+            return {"ok": False, "out": "The other game refused: " + str(reply.get("error", "?"))}
+        target = (dest["ip"], int(dest["port"]), dest["gid"])
+        text = f"«{name}» se ha juntado con «{reply.get('name', '?')}»."
+        with self.lock:
+            followers = list(self.followers.values())
+            self.followers.clear()
+        for c in followers:
+            c.send({"t": "move", "ip": dest["ip"], "port": int(dest["port"]), "gid": dest["gid"], "text": text})
+        threading.Thread(target=self._leave_and_move, args=(followers, target, text), daemon=True).start()
+        return {"ok": True, "out": f"«{name}» merged into «{reply.get('name', '?')}»: "
+                                   f"{len(humans)} players and {len(members)} computers moved."}
+
+    def _leave_and_move(self, conns, target, text):
+        """El anfitrión deja su partida (sin pasársela a nadie) y se conecta a otra."""
+        time.sleep(0.4)                 # que les llegue el «move» antes de cerrar
+        for c in conns:
+            c.close()
+        with self.lock:
+            self.loop_gen += 1          # para el bucle de anfitrión
+            self.role = "connecting"
+        self._save_brain()
+        self._notify(text, 10)
+        self._move_to(*target)
+
+    def _move_to(self, ip, port, gid):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not self.stopping:
+            with self.lock:
+                if self.role != "connecting":
+                    return
+            try:
+                self._connect(ip, port, gid, resume=True)
+                return
+            except Refused as e:
+                if e.reply.get("error") not in ("not_ready", "no_game"):
+                    self._lost_game(e.reply.get("reason") or "No te han dejado entrar en la otra partida.")
+                    return
+            except (OSError, ValueError, ConnectionError):
+                pass
+            time.sleep(0.4)
+        self._lost_game("No se ha podido pasar a la otra partida.")
+
+    def _merge_in(self, msg, ip):
+        """Recibe los jugadores y equipos de otra partida que se junta con esta."""
+        with self.lock:
+            ok = (self.role == "leader" and self.config and msg.get("gid") == self.config["gid"]
+                  and self.merge_tickets.pop(str(msg.get("ticket")), 0) > time.monotonic())
+            name = self.config["name"] if self.config else "?"
+        if not ok:
+            log(f"Petición de juntar partidas rechazada desde {ip}.")
+            return {"t": "mergeres", "ok": False, "error": "bad_ticket"}
+        moved = 0
+        with game.lock:
+            delta = game.clock() - float(msg.get("clock", 0))
+            for d in msg.get("players") or []:
+                if not isinstance(d, dict) or d.get("bot") or d.get("id") in game.players:
+                    continue
+                for key in ("target", "last_pos", "wander"):
+                    d[key] = _tuple(d.get(key))
+                for key in self.TIME_FIELDS:
+                    if isinstance(d.get(key), (int, float)):
+                        d[key] += delta
+                d["last_seen"] = game.clock()
+                d["name"] = game.unique_name(str(d.get("name", "Jugador"))[:15])
+                d["genome"] = None
+                cells = d.get("cells") or []
+                if cells:
+                    total = sum(c["m"] for c in cells)
+                    cx = sum(c["x"] for c in cells) / len(cells)
+                    cy = sum(c["y"] for c in cells) / len(cells)
+                    nx, ny = game.safe_position(total)
+                    for c in cells:
+                        c["merge_at"] = c.get("merge_at", 0) + delta
+                        r = game.radius(c["m"])
+                        c["x"] = game.clamp(c["x"] - cx + nx, r, game.WORLD - r)
+                        c["y"] = game.clamp(c["y"] - cy + ny, r, game.WORLD - r)
+                    d["target"] = d["last_pos"] = (nx, ny)
+                game.players[d["id"]] = d
+                moved += 1
+        with self.lock:
+            now = time.monotonic()
+            order = max((m["order"] for m in self.members), default=-1)
+            for m in msg.get("members") or []:
+                if isinstance(m, dict) and m.get("peer") and not any(x["peer"] == m["peer"] for x in self.members):
+                    order += 1
+                    self.members.append({"peer": m["peer"], "nick": str(m.get("nick", "?"))[:24],
+                                         "ip": m.get("ip") or ip, "port": int(m.get("port", P2P_PORT)),
+                                         "version": str(m.get("version", "?"))[:16], "order": order,
+                                         "pending_until": now + 2 * MEMBER_RECONNECT})
+        log(f"La partida «{msg.get('from')}» se ha juntado con esta ({moved} jugadores).")
+        self.broadcast_notice(f"Los jugadores de «{msg.get('from')}» se unen a la partida.")
+        return {"t": "mergeres", "ok": True, "name": name}
+
+    def _sysop_splitgame(self, cmd):
+        peers2 = set(cmd.get("peers") or [])
+        name1 = str(cmd.get("name1") or "").strip()[:30]
+        name2 = str(cmd.get("name2") or "").strip()[:30]
+        if not name1 or not name2:
+            return {"ok": False, "out": "Both new games need a name."}
+        with self.lock:
+            members = sorted(self.members, key=lambda m: m["order"])
+            all_peers = {m["peer"] for m in members}
+            if not peers2 or not peers2 <= all_peers:
+                return {"ok": False, "out": "Pick at least one computer of this game for the new one."}
+            if peers2 == all_peers:
+                return {"ok": False, "out": "Every computer would go to the new game: just rename it instead."}
+            old = self._too_old()
+            if old:
+                return {"ok": False, "out": f"These computers have an old version and can't move: {', '.join(old)}."}
+            members2 = [self._member_view(m) for m in members if m["peer"] in peers2]
+            members1 = [self._member_view(m) for m in members if m["peer"] not in peers2]
+            config1 = dict(self.config, name=name1)
+            config2 = dict(self.config, gid=secrets.token_hex(8), name=name2)
+        with game.lock:
+            snap = make_snapshot()
+            bots = {"neural": sum(1 for p in game.players.values() if p["bot"] and p["kind"] == "neural"),
+                    "classic": sum(1 for p in game.players.values() if p["bot"] and p["kind"] == "classic")}
+        group2 = [p for p in snap["players"] if not p["bot"] and p.get("peer") in peers2]
+        state2 = dict(snap, players=group2, food=[], viruses=[], ejected=[], pause=None)
+        state1 = dict(snap, players=[p for p in snap["players"] if p["bot"] or p.get("peer") not in peers2])
+        host2 = members2[0]
+        moved_text = f"La partida se ha separado: ahora estás en «{name2}»."
+        if host2["peer"] != self.peer:
+            # Este equipo se queda en la original; uno de los elegidos crea la nueva
+            with game.lock:
+                for p in group2:
+                    game.players.pop(p["id"], None)
+            with self.lock:
+                self.config = config1
+                self.members = [m for m in self.members if m["peer"] not in peers2]
+                conns = [self.followers.pop(peer) for peer in list(self.followers) if peer in peers2]
+            for c in conns:
+                if c.peer == host2["peer"]:
+                    c.send({"t": "spawn", "config": config2, "state": state2, "members": members2,
+                            "epoch": 1, "bots": bots})
+                else:
+                    c.send({"t": "move", "ip": host2["ip"], "port": host2["port"], "gid": config2["gid"],
+                            "text": moved_text})
+            threading.Timer(0.4, lambda: [c.close() for c in conns]).start()
+            self._notify(f"La partida se ha separado: sigues en «{name1}».", 10)
+        else:
+            # El anfitrión se va a la nueva: cede la original a los que se quedan
+            with self.lock:
+                conns = list(self.followers.values())
+                self.followers.clear()
+                epoch1 = self.epoch + 1
+            handover = encode({"t": "handover", "epoch": epoch1, "config": config1, "members": members1,
+                               "state": state1, "leader": self._leader_public()})
+            for c in conns:
+                if c.peer in peers2:
+                    c.send({"t": "move", "ip": "", "port": self.p2p_port, "gid": config2["gid"],
+                            "text": moved_text})
+                else:
+                    c.send(handover)
+            time.sleep(0.4)
+            for c in conns:
+                c.close()
+            self._become_host(config2, state2, members2, 1, bots)
+            self._notify(moved_text, 10)
+        log(f"Partida separada en «{name1}» y «{name2}».")
+        return {"ok": True, "out": f"Split into «{name1}» ({len(members1)} computers, "
+                                   f"{len(state1['players']) - sum(bots.values())} players) and «{name2}» "
+                                   f"({len(members2)} computers, {len(group2)} players, host {host2.get('nick')})."}
+
+    def _become_host(self, config, state, members, epoch, bots=None):
+        """Pasa a ser el anfitrión de una partida a partir de una copia (al separar partidas)."""
+        with self.lock:
+            self.loop_gen += 1
+            live = {m["peer"] for m in members}
+            with game.lock:
+                reset_world()
+                restore_snapshot(state, live)
+                for kind in ("neural", "classic"):
+                    for _ in range(int((bots or {}).get(kind, 0))):
+                        if kind == "neural":
+                            game.ensure_brain()
+                        free = [n for n in game.BOT_NAMES if not game.name_taken(n)]
+                        game.create_player(game.random.choice(free) if free else game.unique_name("Bot"),
+                                           game.random_color(), bot=True, kind=kind)
+            now = time.monotonic()
+            self.members = []
+            for m in members:
+                m = dict(m)
+                if m["peer"] == self.peer:
+                    m["ip"] = ""
+                    m["version"] = self.version
+                else:
+                    m["pending_until"] = now + 2 * MEMBER_RECONNECT
+                self.members.append(m)
+            self.config = config
+            self.epoch = epoch
+            self.followers = {}
+            self.leader_conn = None
+            self.leader = {"peer": self.peer, "nick": self.nick, "ip": "127.0.0.1", "port": self.p2p_port}
+            self.role = "leader"
+            self._start_loop()
+        log(f"Este equipo es el anfitrión de «{config['name']}».")
+
     def broadcast_notice(self, text):
         """Aviso en la pantalla de todos los jugadores de la partida (solo el anfitrión)."""
         text = "📢 " + text[:300]
@@ -1495,8 +1779,11 @@ class Node:
             self.followers.clear()            # así leave_game no le pasa la partida a nadie
             for pid in self.local:
                 self.kicked_local[pid] = reason
+        with self.lock:
+            old = {m["peer"] for m in self.members if not version_at_least(m.get("version"), (1, 1, 0))}
         for c in followers:
-            c.send({"t": "gameover", "reason": reason})
+            # Un equipo 1.0 no entiende «gameover»: «kicked_peer» le deja igual, sin partida
+            c.send({"t": "kicked_peer" if c.peer in old else "gameover", "reason": reason})
         time.sleep(0.3)
         for c in followers:
             c.close()
@@ -1725,6 +2012,13 @@ class Node:
         out["notice"] = notice
         out["id"] = pid
         return out
+
+
+def version_at_least(text, minimum):
+    try:
+        return tuple(int(x) for x in str(text).split(".")[:3]) >= minimum
+    except ValueError:
+        return False          # «?»: un equipo 1.0.0, que no decía su versión
 
 
 def _policy_file():

@@ -40,7 +40,22 @@ else
     exit 1
 fi
 
-echo "Instalando Maggar.io en $PREFIX"
+# Con el juego abierto, los archivos cambiarían por debajo del programa en marcha. Las
+# actualizaciones automáticas ya lo cierran antes (y avisan con MAGGAR_UPDATING=1).
+if [ "${MAGGAR_UPDATING:-}" != "1" ] && command -v pgrep >/dev/null 2>&1 \
+        && pgrep -f -- "$PREFIX/maggar.py" >/dev/null 2>&1; then
+    echo "Maggar.io está abierto. Ciérralo (cierra su ventana y espera unos segundos) y vuelve a ejecutar install.sh."
+    exit 1
+fi
+
+OLD_VERSION=""
+if [ -f "$PREFIX/maggar.py" ]; then
+    OLD_VERSION=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$PREFIX/maggar.py")
+fi
+NEW_VERSION=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$SRC_DIR/maggar/maggar.py")
+
+echo "Instalando Maggar.io $NEW_VERSION en $PREFIX"
+[ -n "$OLD_VERSION" ] && echo "  (sustituye a la versión $OLD_VERSION; la IA aprendida y los bloqueos se conservan)"
 mkdir -p "$DATA_HOME/maggar" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR"
 rm -rf "$PREFIX.new"
 mkdir -p "$PREFIX.new/web"
@@ -50,8 +65,13 @@ cp "$SRC_DIR/maggar/maggar.py" "$SRC_DIR/maggar/node.py" "$SRC_DIR/maggar/admink
 cp "$CORE" "$PREFIX.new/server.py"
 cp "$SRC_DIR/maggar/web/index.html" "$SRC_DIR/maggar/web/script.js" "$SRC_DIR/maggar/web/styles.css" \
    "$SRC_DIR/maggar/web/icon.svg" "$PREFIX.new/web/"
-rm -rf "$PREFIX"
+# La versión anterior se guarda en app.prev para poder volver con «maggar --rollback»
+if [ -d "$PREFIX" ]; then
+    rm -rf "$PREFIX.prev"
+    mv "$PREFIX" "$PREFIX.prev"
+fi
 mv "$PREFIX.new" "$PREFIX"
+find "$PREFIX.prev" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
 # La orden «maggar». «maggar --rollback» va aquí, en shell, para que funcione aunque la
 # versión nueva no llegue ni a arrancar.

@@ -260,9 +260,10 @@ class Updater:
             if _read_version(os.path.join(root, "maggar", "maggar.py")) != version:
                 raise UpdateError("la versión de dentro del paquete no coincide")
             shutil.rmtree(prev, ignore_errors=True)
-            shutil.copytree(self.app_dir, prev, symlinks=True)
+            shutil.copytree(self.app_dir, prev, symlinks=True)       # install.sh también la deja en app.prev
+            env = dict(os.environ, MAGGAR_UPDATING="1")
             res = subprocess.run(["sh", installer], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 universal_newlines=True, timeout=120)
+                                 universal_newlines=True, timeout=120, env=env)
             if res.returncode != 0:
                 raise UpdateError(f"install.sh terminó con error:\n{res.stdout.strip()}")
             if _read_version(os.path.join(self.app_dir, "maggar.py")) != version:

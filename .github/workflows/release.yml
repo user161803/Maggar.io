@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0       # la prueba de actualización saca la 1.0.0 del historial
 
       - name: La etiqueta coincide con VERSION
         run: |

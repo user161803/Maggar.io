@@ -35,6 +35,14 @@ Consola de sysadmin de la red (escribe los nombres con espacios entre comillas):
     all <comando>                 Un comando en TODAS las partidas (all pause 5m cenamos,
                                   all notice "Recogemos en 5 minutos", all rule speed 800)
     end <partida|all> [motivo]    Terminar la partida (o todas) para todos
+    merge <partida1> <partida2> [nombre]
+                                  Juntar: los jugadores y equipos de partida2 pasan a partida1
+                                  con su masa; partida2 desaparece. Con nombre, la renombra.
+    split <partida> <nombre1> <nombre2> <jugador|@equipo> [...]
+                                  Separar: los jugadores y equipos que indiques van a una partida
+                                  nueva (nombre2) con las mismas reglas, claves y bots; el resto
+                                  sigue en la original, que pasa a llamarse nombre1.
+                                  (split "partida de leo" "leo 1" "leo 2" ana luis @aula-03)
     help game                     Los comandos de partida
 
   Equipos (necesitan la clave de sysadmin)
@@ -59,7 +67,7 @@ P2P (app de Linux):
 """.rstrip("\n")
 
 SYS_COMMANDS = ("help", "games", "nodes", "find", "unlock", "lock", "login", "use", "game", "all", "end",
-                "node", "quit", "exit")
+                "merge", "split", "node", "quit", "exit")
 GAME_COMMANDS = tuple(sorted(set(game.COMMANDS) | {"peers", "notice", "adminpass"}))
 NODE_ACTIONS = ("status", "nocreate", "create", "nojoin", "join", "leave", "notice", "update")
 
@@ -106,6 +114,12 @@ class Console:
             return f"Error: {e}"
         cmd = parts[0].lower()
         try:
+            if cmd == "split" and len(parts) < 4:
+                # «split ana» es el comando de partida (obligar a dividirse); el de sysadmin lleva más
+                if self.current:
+                    return self.game_line(self.pick_game(self.current), line)
+                return ("Uso: split <partida> <nombre1> <nombre2> <jugador|@equipo> [...]   "
+                        "(«split <jugador>», dentro de una partida, la obliga a dividirse)")
             if cmd in SYS_COMMANDS and not (cmd in ("quit", "exit")):
                 return getattr(self, "cmd_" + cmd)(parts[1:], line)
             if self.current:
@@ -118,7 +132,16 @@ class Console:
             return f"Error: {e}"
 
     # ───── Elegir partidas y equipos ─────
-    def pick_game(self, token):
+    def pick_game(self, token, retry=True):
+        try:
+            return self._pick_game(token)
+        except ConsoleError:
+            if not retry:
+                raise
+            self.net.refresh()          # quizá acaba de cambiar (merge, split, relevo…)
+            return self._pick_game(token)
+
+    def _pick_game(self, token):
         games = self.net.games()
         t = token.lstrip("#")
         if t.isdigit():
@@ -141,6 +164,13 @@ class Console:
         return found[0]
 
     def pick_nodes(self, token):
+        try:
+            return self._pick_nodes(token)
+        except ConsoleError:
+            self.net.refresh()
+            return self._pick_nodes(token)
+
+    def _pick_nodes(self, token):
         nodes = self.net.node_list()
         if token.lower() == "all":
             if not nodes:
@@ -192,6 +222,7 @@ class Console:
         return HELP
 
     def cmd_games(self, args, line):
+        self.net.refresh()
         games = self.net.games()
         self.last_games = games
         if not games:
@@ -207,6 +238,7 @@ class Console:
         return "\n".join(rows) + f"\n({plural(len(games), 'partida', 'partidas')}; {signed})"
 
     def cmd_nodes(self, args, line):
+        self.net.refresh()
         nodes = self.net.node_list()
         self.last_nodes = nodes
         if not nodes:
@@ -314,6 +346,84 @@ class Console:
             if g["gid"] == self.current:
                 self.current = None
         return "\n".join(out)
+
+    def need_factory(self, what):
+        if self.net.factory_x is None:
+            raise ConsoleError(f"{what} necesita la clave de sysadmin: escribe «unlock».")
+
+    def cmd_merge(self, args, line):
+        if len(args) < 2:
+            raise ConsoleError("Uso: merge <partida1> <partida2> [nombre nuevo]")
+        self.need_factory("Juntar partidas")
+        dest, src = self.pick_game(args[0]), self.pick_game(args[1])
+        if dest["gid"] == src["gid"]:
+            raise ConsoleError("Son la misma partida.")
+        name = " ".join(args[2:]).strip()
+        result = f"«{name}»" if name else f"«{dest['name']}»"
+        if not self.confirm(f"Los jugadores de «{src['name']}» pasan a «{dest['name']}» y quedará solo "
+                            f"{result}. ¿Seguir?"):
+            return "Cancelado."
+        prep = self.net.game_request(dest, {"op": "mergeprep", "name": name})
+        if not prep.get("ok"):
+            return "Error: " + prep.get("out", "el destino no acepta")
+        dest_addr = {"gid": dest["gid"], "ip": dest["ip"], "port": dest["port"], "ticket": prep["data"]["ticket"]}
+        res = self.net.game_request(src, {"op": "mergeinto", "dest": dest_addr})
+        if src["gid"] == self.current:
+            self.current = dest["gid"]
+        return res.get("out", "") if res.get("ok") else "Error: " + res.get("out", "sin respuesta")
+
+    def cmd_split(self, args, line):
+        self.need_factory("Separar partidas")
+        g = self.pick_game(args[0])
+        name1, name2, picks = args[1], args[2], args[3:]
+        res = self.net.game_request(g, {"op": "gamestate"})
+        if not res.get("ok"):
+            return "Error: " + res.get("out", "sin respuesta")
+        st = res["data"]
+        humans = [p for p in st["players"] if p["kind"] == "human"]
+        machines = {m["peer"]: m for m in st["machines"]}
+        peers2, chosen, whole = set(), set(), set()
+        for token in picks:
+            if token.startswith("@"):
+                low = token[1:].lower()
+                found = [m for m in machines.values() if m["nick"].lower() == low] or \
+                        [m for m in machines.values() if m["nick"].lower().startswith(low)]
+                what = "equipo"
+            else:
+                low = token.lower()
+                found = [p for p in humans if p["id"] == token or p["name"].lower() == low] or \
+                        [p for p in humans if p["name"].lower().startswith(low)]
+                what = "jugador"
+            if not found:
+                raise ConsoleError(f"No hay ningún {what} «{token}» en «{g['name']}».")
+            if len(found) > 1:
+                names = ", ".join(x.get("name") or x["nick"] for x in found)
+                raise ConsoleError(f"«{token}» vale para varios: {names}.")
+            peers2.add(found[0]["peer"])
+            (whole if token.startswith("@") else chosen).add(found[0].get("id") or found[0]["peer"])
+        # Un equipo no puede estar en dos partidas: sus jugadores van todos juntos
+        for peer in peers2 - whole:
+            mine = [p for p in humans if p.get("peer") == peer]
+            if any(p["id"] not in chosen for p in mine):
+                names = ", ".join(p["name"] for p in mine)
+                raise ConsoleError(f"{names} juegan en el mismo equipo ({machines[peer]['nick']}) y no se pueden "
+                                   f"separar. Nómbralos a todos o usa @{machines[peer]['nick']}.")
+
+        def describe(peers):
+            parts = []
+            for peer in peers:
+                names = [p["name"] for p in humans if p.get("peer") == peer]
+                parts.append(f"{machines[peer]['nick']} ({', '.join(names) or 'sin jugadores'})")
+            return "; ".join(parts) or "ningún equipo"
+        stay = [m["peer"] for m in st["machines"] if m["peer"] not in peers2]
+        if not stay:
+            raise ConsoleError("Todos los equipos irían a la nueva: no hace falta separar.")
+        question = (f"«{g['name']}» se separa en:\n  «{name1}»: {describe(stay)}\n"
+                    f"  «{name2}»: {describe(sorted(peers2, key=lambda x: list(machines).index(x)))}\n¿Seguir?")
+        if not self.confirm(question):
+            return "Cancelado."
+        res = self.net.game_request(g, {"op": "splitgame", "name1": name1, "name2": name2, "peers": sorted(peers2)})
+        return res.get("out", "") if res.get("ok") else "Error: " + res.get("out", "sin respuesta")
 
     def cmd_node(self, args, line):
         if len(args) < 2 or args[1].lower() not in NODE_ACTIONS:

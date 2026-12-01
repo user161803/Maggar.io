@@ -142,6 +142,9 @@ use <partida>                 elegir una partida y escribir sus comandos tal cua
 game <partida> <comando>      un comando en una partida concreta
 all <comando>                 un comando en todas las partidas (all pause 5m, all notice "…")
 end <partida|all> [motivo]    terminar partidas
+merge <p1> <p2> [nombre]      juntar: los de p2 pasan a p1 con su masa
+split <p> <n1> <n2> <jugadores|@equipos>
+                              separar: los elegidos van a una partida nueva (n2)
 node <equipo|all> <acción>    status, nocreate/create, nojoin/join, leave, notice, update
 ```
 

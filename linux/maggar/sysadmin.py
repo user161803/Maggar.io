@@ -85,6 +85,12 @@ class Network:
 
     def _saw(self, msg, ip):
         info = msg.get("node")
+        game = msg.get("game")
+        if not isinstance(info, dict) and isinstance(game, dict) and isinstance(game.get("peer"), str):
+            # Equipo con la versión 1.0.0: solo anuncia su partida y no tiene canal de sysadmin
+            info = {"peer": game["peer"], "nick": str(game.get("host", "?")), "port": game.get("port", 0),
+                    "version": "1.0", "role": "leader", "gid": game.get("gid"), "game": game.get("name"),
+                    "policy": {}, "old": True}
         if not isinstance(info, dict) or not isinstance(info.get("peer"), str):
             return
         entry = dict(info, ip=ip, seen=time.monotonic())
@@ -101,6 +107,23 @@ class Network:
                 except (OSError, ValueError, ConnectionError, SysError):
                     pass
             time.sleep(2.0)
+
+    def refresh(self):
+        """Pregunta ya a todos los equipos conocidos (sin esperar a su próximo anuncio)."""
+        with self.lock:
+            known = {(n["ip"], n["port"]) for n in self.nodes.values()}
+        threads = []
+        for ip, port in known | set(self.manual):
+            def ask(ip=ip, port=port):
+                try:
+                    self._saw(self.sysinfo(ip, port), ip)
+                except (OSError, ValueError, ConnectionError, SysError):
+                    pass
+            t = threading.Thread(target=ask, daemon=True)
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join(3)
 
     def add_address(self, text):
         addr = net.parse_addr(text)
@@ -120,7 +143,8 @@ class Network:
         for n in self.node_list():
             g = n.get("hosting")
             if g and (g["gid"] not in out or g.get("epoch", 0) > out[g["gid"]].get("epoch", 0)):
-                out[g["gid"]] = dict(g, ip=n["ip"], port=n["port"], host=n["nick"], version=n.get("version"))
+                out[g["gid"]] = dict(g, ip=n["ip"], port=n["port"], host=n["nick"], version=n.get("version"),
+                                     old=bool(n.get("old")))
         return sorted(out.values(), key=lambda g: g["name"].lower())
 
     def game(self, gid):
@@ -177,6 +201,9 @@ class Network:
 
     def game_request(self, game, cmd):
         """Petición a una partida (al equipo que hace de anfitrión, siguiéndolo si ha cambiado)."""
+        if game.get("old"):
+            raise SysError(f"«{game['name']}» la lleva un equipo con la versión 1.0, que no se puede administrar "
+                           "desde aquí. Actualízalo a la 1.1 (una vez a mano; después se actualiza solo).")
         cmd = dict(cmd, gid=game["gid"])
         if self.factory_x is not None:
             auth, x = "factory", self.factory_x
@@ -201,6 +228,8 @@ class Network:
         raise SysError(f"No encuentro al anfitrión de «{game['name']}».")
 
     def node_request(self, node, cmd):
+        if node.get("old"):
+            raise SysError(f"{node['nick']} tiene la versión 1.0: hay que actualizarlo a mano una vez.")
         if self.factory_x is None:
             raise SysError("Para controlar equipos hace falta la clave de sysadmin.")
         try:

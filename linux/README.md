@@ -110,6 +110,8 @@ aula-03: allow_create=no
 | `game <partida> <comando>` | Un comando en una partida sin elegirla (`game 2 list`) |
 | `all <comando>` | Un comando en **todas** las partidas (`all pause 5m cenamos`, `all notice "Recogemos"`, `all rule speed 800`, `all bots 4 neural`) |
 | `end <partida\|all> [motivo]` | Termina la partida, o todas, para todos (pide confirmación) |
+| `merge <partida1> <partida2> [nombre]` | **Junta** dos partidas: los jugadores y equipos de la 2 pasan a la 1 con su masa, y la 2 desaparece. Con nombre, la renombra |
+| `split <partida> <nombre1> <nombre2> <jugador\|@equipo> …` | **Separa** una partida: los jugadores o equipos que indiques van a una partida nueva (`nombre2`) con las mismas reglas, claves y bots; el resto sigue en la original, que pasa a llamarse `nombre1` |
 
 **Equipos** (necesitan la clave de sysadmin)
 
@@ -123,6 +125,25 @@ aula-03: allow_create=no
 | `node <equipo\|all> update` | Fuerza que se actualice (se reinicia si hay versión nueva) |
 
 Para salir, `quit`.
+
+**Juntar y separar partidas** (necesitan la clave de sysadmin):
+
+```text
+sysadmin> merge "partida de leo" "partida de David" "Todos juntos"
+«partida de David» merged into «Todos juntos»: 3 players and 2 computers moved.
+sysadmin> split "Todos juntos" "partida de leo1" "partida de leo2" Ana Luis @aula-03
+«Todos juntos» se separa en:
+  «partida de leo1»: aula-01 (Leo), aula-02 (David)
+  «partida de leo2»: aula-04 (Ana), aula-05 (Luis), aula-03 (sin jugadores)
+¿Seguir? (s/n) s
+```
+
+- **Quién va a cada una.** En `split`, cada nombre es un jugador y `@nombre` es un equipo entero. Un equipo solo puede estar en una partida, así que dos jugadores del mismo ordenador van juntos: si nombras solo a uno, la consola te avisa. La consola enseña el reparto y pide confirmación.
+- **Durante el cambio**, los jugadores siguen jugando: conservan su masa, su ventana se reconecta sola y les sale un aviso con su nueva partida.
+- **En `merge`**, los recién llegados aparecen en un sitio seguro del mapa de destino, y los bots de la partida que desaparece se quedan fuera.
+- **En `split`**, la partida nueva empieza con el mismo número de bots que la original y la aloja uno de los equipos que van a ella. Si el anfitrión va a la nueva, la original pasa al siguiente equipo de los que se quedan.
+- **Versiones.** Hace falta que todos los equipos implicados tengan la versión 1.1 o posterior; si no, la consola dice cuáles.
+- **Dentro de una partida (`use`)**, `split <jugador>` sigue siendo el comando del juego que obliga a dividirse: el de separar partidas lleva al menos cuatro palabras.
 
 **Cómo nombrarlos:**
 - `<partida>` es el número de `games`, el nombre (vale el principio) o el id.
@@ -191,7 +212,18 @@ maggar --auto-update off  # desactivar las actualizaciones automáticas (on para
 maggar --no-update        # abrir sin buscar actualizaciones esta vez
 ```
 
-Si instalaste la versión 1.0.0, que aún no se actualizaba sola, instala una vez a mano un paquete más nuevo; a partir de ahí, ya no hace falta.
+### Pasar de la 1.0 a la 1.1
+
+La 1.0.0 aún no se actualizaba sola, así que hay que instalar la 1.1 **una vez a mano** en cada equipo. A partir de ahí, las siguientes versiones llegan solas.
+
+1. Cierra Maggar.io. Si está abierto, el instalador se niega y te lo dice.
+2. Descomprime el paquete de la 1.1 y ejecuta `./install.sh`, sin sudo, como siempre.
+
+Se conservan la IA aprendida (`bots_brain.json`), los bloqueos y vetos (`access.json`) y el acceso del menú. No queda ningún archivo de la versión anterior mezclado con los nuevos: la 1.0 se guarda aparte, y `maggar --rollback` vuelve a ella.
+
+Mientras unos equipos tienen la 1.0 y otros la 1.1, pueden jugar juntos y el relevo del anfitrión funciona en los dos sentidos. Lo que no se puede es usar el sysadmin con los equipos 1.0: la consola ve sus partidas pero avisa de que hay que actualizarlos, y `merge` y `split` se niegan si hay alguno implicado. Las reglas cambiadas con `rule` vuelven a sus valores por defecto si un equipo 1.0 pasa a ser anfitrión.
+
+Todo esto lo comprueba `linux/tests/test_upgrade.py`, que instala la 1.0.0 sacada del historial de git, la usa y la actualiza.
 
 ### Publicar una versión
 
