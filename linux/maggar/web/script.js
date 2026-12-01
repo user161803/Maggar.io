@@ -58,6 +58,8 @@ let userZoom = 1;
 let lobby = null;          // última respuesta de la sala
 let pendingGid = null;     // partida que pide clave
 let busy = false;
+let loadedVersion = null;  // versión del programa cuando se cargó esta página
+let restarting = false;
 const cam = { x: 3000, y: 3000, zoom: 1, ready: false };
 const view = new Map();   // id → posición interpolada {x, y, r}
 
@@ -129,9 +131,23 @@ function toast(text) {
 // ───────── Sala: buscar, crear y entrar en partidas ─────────
 function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 
+function renderUpdate(l) {
+  const u = l.update || {};
+  const box = $('update-box');
+  if (restarting) return;
+  if (u.state !== 'ready') { box.classList.add('hidden'); return; }
+  $('update-text').textContent = l.game
+    ? `Versión ${u.version} lista. Al reiniciar sales un momento de la partida; si eres el anfitrión, otro equipo la sigue.`
+    : `Hay una versión nueva (${u.version}) lista para instalar.`;
+  box.classList.remove('hidden');
+}
+
 function renderLobby(l) {
   lobby = l;
-  $('me-addr').textContent = l.address ? `Este equipo: ${l.address}` : '';
+  if (loadedVersion === null) loadedVersion = l.version;
+  else if (l.version && l.version !== loadedVersion) { location.reload(); return; }   // programa actualizado
+  $('me-addr').textContent = `Maggar.io ${l.version || ''}` + (l.address ? ` · Este equipo: ${l.address}` : '');
+  renderUpdate(l);
   const inGame = !!l.game;
   lobbyEl.classList.toggle('hidden', inGame);
   ingameEl.classList.toggle('hidden', !inGame);
@@ -182,9 +198,26 @@ async function refreshLobby() {
     renderLobby(l);
     toast(l.notice);
   } catch (_) {
-    statusEl.textContent = 'El programa de Maggar.io se ha cerrado. Vuelve a abrirlo.';
+    statusEl.textContent = restarting
+      ? 'Instalando la versión nueva…'
+      : 'El programa de Maggar.io se ha cerrado. Vuelve a abrirlo.';
   }
 }
+
+$('btn-update').addEventListener('click', async () => {
+  const btn = $('btn-update');
+  btn.disabled = true;
+  try {
+    const res = await api({ type: 'restartUpdate' });
+    if (res.error) { statusEl.textContent = res.reason; btn.disabled = false; return; }
+    restarting = true;
+    playerId = null;
+    $('update-text').textContent = 'Instalando la versión nueva… La ventana se recargará sola.';
+    statusEl.textContent = '';
+  } catch (_) {
+    btn.disabled = false;
+  }
+});
 
 setInterval(() => { if (!running && !busy) refreshLobby(); }, 1000);
 refreshLobby();

@@ -34,7 +34,7 @@ Todo se instala en tu carpeta personal:
 | `~/.local/share/maggar/` | IA aprendida (`bots_brain.json`) y bloqueos (`access.json`) |
 | `~/.local/state/maggar/maggar.log` | Registro, cuando se abre desde el menú |
 
-Para actualizar, vuelve a ejecutar `install.sh`: la IA y los bloqueos se conservan. Para desinstalar, ejecuta `./uninstall.sh`; si quieres borrar también los datos, `./uninstall.sh --todo`.
+La app se actualiza sola (ver [Actualizaciones automáticas](#actualizaciones-automáticas)). También puedes actualizar a mano volviendo a ejecutar `install.sh` con un paquete más nuevo: la IA y los bloqueos se conservan. Para desinstalar, ejecuta `./uninstall.sh`; si quieres borrar también los datos, `./uninstall.sh --todo`.
 
 ## Jugar
 
@@ -81,6 +81,38 @@ Quien crea la partida empieza con los comandos ya desbloqueados. Si abres `magga
 
 Los bots de IA aprenden en el equipo que hace de anfitrión en cada momento, y cada equipo guarda su propio `bots_brain.json`.
 
+## Actualizaciones automáticas
+
+Las versiones nuevas se publican en las [releases de GitHub](https://github.com/user161803/Maggar.io/releases), y cada equipo las instala solo:
+
+- **Al abrir Maggar.io** se mira si hay una versión nueva (como mucho una vez cada 6 horas). Si la hay, se descarga, se instala y el juego se abre ya actualizado. Sin conexión a internet, se abre la versión que tengas y no pasa nada.
+- **Mientras está abierto**, también se mira cada pocas horas. Si llega una versión nueva, se descarga y aparece un aviso con el botón **Reiniciar y actualizar**. Si no lo pulsas, se instala la próxima vez que abras el juego.
+- Conviene que todos tengáis la misma versión: un equipo con otra versión del protocolo no puede unirse a la partida. Con `peers` ves qué versión tiene cada equipo.
+
+Antes de instalar se comprueba la suma SHA-256 del paquete y que no contenga rutas peligrosas, y se guarda una copia de la versión anterior. Si la instalación falla, se deja la que había. Las actualizaciones solo se descargan de GitHub por HTTPS, nunca de otros equipos de la partida; eso sí, quien controle el repositorio de GitHub controla lo que se instala.
+
+```bash
+maggar --check-update     # solo mirar si hay versión nueva
+maggar --update           # instalarla ya (con el juego cerrado)
+maggar --rollback         # volver a la versión anterior (esa versión ya no se reinstala sola)
+maggar --auto-update off  # desactivar las actualizaciones automáticas (on para volver a activarlas)
+maggar --no-update        # abrir sin buscar actualizaciones esta vez
+```
+
+Si instalaste la versión 1.0.0, que aún no se actualizaba sola, instala una vez a mano un paquete más nuevo; a partir de ahí, ya no hace falta.
+
+### Publicar una versión
+
+Para quien mantiene el repositorio, desde `main`, sin cambios pendientes:
+
+```bash
+./linux/release.sh 1.2.0
+```
+
+Pasa las pruebas, sube `VERSION`, crea la etiqueta `v1.2.0` y lo sube todo. Después, GitHub Actions (`.github/workflows/release.yml`) vuelve a pasar las pruebas, crea `maggar-linux-1.2.0.tar.gz` y `SHA256SUMS` y publica la *release*. Desde ese momento, los equipos empiezan a actualizarse.
+
+Las pruebas también se pueden pasar a mano: `python3 -m unittest discover linux/tests`. Prueban la partida P2P (clave, comandos de admin y relevo del anfitrión) y las actualizaciones de principio a fin con un servidor local que imita a GitHub. En cada cambio a `main` se pasan solas con Python 3.8 y 3.12.
+
 ## Opciones
 
 ```bash
@@ -89,6 +121,7 @@ maggar --peer 192.168.1.20        # buscar partidas también en esa dirección
 maggar --name "Portátil de Ana"   # nombre de este equipo en la red
 maggar --no-window --stay         # sin ventana (abre tú la dirección que muestra)
 maggar --train 60 --workers 4     # entrenar la IA 60 minutos con 4 núcleos
+maggar --update                   # instalar ya la última versión
 ```
 
 Si el cortafuegos de Ubuntu (`ufw`) está activado, algo que no viene así de serie, hay que abrir los puertos 47777 a 47796 en UDP y TCP para que los demás te encuentren.

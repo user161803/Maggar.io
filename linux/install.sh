@@ -5,6 +5,8 @@
 #   ~/.local/bin/maggar              la orden para abrirlo desde la terminal
 #   ~/.local/share/applications      el acceso en el menú de aplicaciones
 #   ~/.local/share/maggar            la IA aprendida y los bloqueos (se conservan al reinstalar)
+#
+# Las actualizaciones automáticas también usan este script: descargan el paquete nuevo y lo ejecutan.
 set -eu
 
 SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -14,7 +16,7 @@ BIN_DIR=$HOME/.local/bin
 APPS_DIR=$DATA_HOME/applications
 ICON_DIR=$DATA_HOME/icons/hicolor/scalable/apps
 
-if [ "$(id -u)" = "0" ]; then
+if [ "$(id -u)" = "0" ] && [ "${MAGGAR_ALLOW_ROOT:-}" != "1" ]; then
     echo "No hace falta (ni conviene) instalar Maggar.io como root: ejecuta ./install.sh sin sudo."
     exit 1
 fi
@@ -42,17 +44,39 @@ echo "Instalando Maggar.io en $PREFIX"
 mkdir -p "$DATA_HOME/maggar" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR"
 rm -rf "$PREFIX.new"
 mkdir -p "$PREFIX.new/web"
-cp "$SRC_DIR/maggar/maggar.py" "$SRC_DIR/maggar/node.py" "$SRC_DIR/maggar/adminkey.py" "$PREFIX.new/"
+cp "$SRC_DIR/maggar/maggar.py" "$SRC_DIR/maggar/node.py" "$SRC_DIR/maggar/adminkey.py" \
+   "$SRC_DIR/maggar/updater.py" "$PREFIX.new/"
 cp "$CORE" "$PREFIX.new/server.py"
 cp "$SRC_DIR/maggar/web/index.html" "$SRC_DIR/maggar/web/script.js" "$SRC_DIR/maggar/web/styles.css" \
    "$SRC_DIR/maggar/web/icon.svg" "$PREFIX.new/web/"
 rm -rf "$PREFIX"
 mv "$PREFIX.new" "$PREFIX"
 
-cat > "$BIN_DIR/maggar" <<EOF
-#!/bin/sh
-exec python3 "$PREFIX/maggar.py" "\$@"
-EOF
+# La orden «maggar». «maggar --rollback» va aquí, en shell, para que funcione aunque la
+# versión nueva no llegue ni a arrancar.
+{
+    printf '#!/bin/sh\nAPP="%s"\nDATA="%s"\n' "$PREFIX" "$DATA_HOME/maggar"
+    cat <<'LAUNCHER'
+if [ "${1:-}" = "--rollback" ]; then
+    if [ ! -d "$APP.prev" ]; then
+        echo "No hay ninguna versión anterior guardada."
+        exit 1
+    fi
+    BAD=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$APP/maggar.py" 2>/dev/null || true)
+    rm -rf "$APP.bad"
+    mv "$APP" "$APP.bad" && mv "$APP.prev" "$APP" && rm -rf "$APP.bad"
+    GOOD=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$APP/maggar.py")
+    if [ -n "$BAD" ]; then
+        printf '%s\n' "$BAD" > "$DATA/skip-version"
+        echo "Vuelta a la versión $GOOD. La $BAD no se volverá a instalar sola; las siguientes, sí."
+    else
+        echo "Vuelta a la versión $GOOD."
+    fi
+    exit 0
+fi
+exec python3 "$APP/maggar.py" "$@"
+LAUNCHER
+} > "$BIN_DIR/maggar"
 chmod +x "$BIN_DIR/maggar"
 
 cp "$SRC_DIR/maggar/web/icon.svg" "$ICON_DIR/maggar.svg"

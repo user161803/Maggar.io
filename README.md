@@ -11,6 +11,7 @@ Hay dos formas de jugar. Las dos comparten la misma lógica de juego, los mismos
 | **Qué necesitan los jugadores** | Solo un navegador (vale cualquier sistema, también móviles) | Linux con Python 3.8+ y un navegador |
 | **Instalación** | Ninguna | `./linux/install.sh`, sin sudo |
 | **Administración** | En la terminal del servidor | Desde cualquier equipo con la clave de administración (<kbd>F2</kbd>) |
+| **Actualizaciones** | `git pull` en el equipo del servidor | Automáticas, desde las *releases* de GitHub |
 
 Requisitos comunes: Python 3.8 o posterior y todos los jugadores en la misma red local.
 
@@ -128,6 +129,12 @@ adminpass nueva          cambiar la clave de administración para todos
 
 La clave de administración nunca viaja por la red: cada comando va firmado con una clave que se deriva de ella y no se puede capturar y repetir. El tráfico del juego, en cambio, no va cifrado: es para jugar entre conocidos.
 
+### Actualizaciones automáticas
+
+La app se actualiza sola desde las [releases de GitHub](https://github.com/user161803/Maggar.io/releases): al abrirse, o con el botón **Reiniciar y actualizar** si la versión nueva llega mientras juegas. Antes de instalar se comprueba la suma SHA-256 y se guarda la versión anterior; `maggar --rollback` vuelve a ella y `maggar --auto-update off` desactiva las actualizaciones.
+
+Para publicar una versión nueva: `./linux/release.sh 1.2.0`. GitHub Actions pasa las pruebas, crea el paquete y lo publica.
+
 ### Más opciones
 
 ```bash
@@ -162,6 +169,7 @@ No ejecutes a la vez el entrenamiento y una partida: los dos escriben en `bots_b
 |---|---|
 | `server.py` | Servidor de la versión web y lógica del juego, bots, IA y comandos (la app de Linux también la usa) |
 | `index.html`, `script.js`, `styles.css` | El cliente de la versión web |
-| `linux/` | La app para Linux: instalador, nodo P2P y su ventana ([linux/README.md](linux/README.md)) |
+| `linux/` | La app para Linux: instalador, nodo P2P, actualizaciones, su ventana y pruebas ([linux/README.md](linux/README.md)) |
+| `.github/workflows/` | Pruebas en cada cambio y publicación de versiones de la app |
 | `bots_brain.json` | Lo que ha aprendido la IA (se crea al usarla; en la app, en `~/.local/share/maggar`) |
 | `access.json` | Bloqueos e IPs de confianza (privado, se crea al usarlos) |

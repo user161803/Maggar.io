@@ -1,0 +1,43 @@
+# Publica una versión de la app de Linux al subir una etiqueta vX.Y.Z (mejor con linux/release.sh).
+# Los equipos con la app instalada la descargan e instalan solos (linux/maggar/updater.py).
+name: Publicar versión
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: La etiqueta coincide con VERSION
+        run: |
+          v=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' linux/maggar/maggar.py)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "La etiqueta $GITHUB_REF_NAME no coincide con VERSION = \"$v\" de linux/maggar/maggar.py"
+            exit 1
+          fi
+
+      - name: Pruebas (P2P y actualizaciones)
+        run: python3 -m unittest discover -v linux/tests
+
+      - name: Crear el paquete
+        run: |
+          sh linux/build.sh
+          cd linux/dist
+          sha256sum maggar-linux-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publicar en GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            linux/dist/maggar-linux-*.tar.gz linux/dist/SHA256SUMS \
+            --title "Maggar.io ${GITHUB_REF_NAME#v}" \
+            --generate-notes

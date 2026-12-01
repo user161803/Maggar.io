@@ -7,7 +7,7 @@ set -eu
 DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
 STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}
 
-rm -rf "$DATA_HOME/maggar/app"
+rm -rf "$DATA_HOME/maggar/app" "$DATA_HOME/maggar/app.prev" "$DATA_HOME/maggar/app.bad" "$DATA_HOME/maggar/updates"
 rm -f "$HOME/.local/bin/maggar" \
       "$DATA_HOME/applications/maggar.desktop" \
       "$DATA_HOME/icons/hicolor/scalable/apps/maggar.svg"

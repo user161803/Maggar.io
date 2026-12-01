@@ -289,8 +289,11 @@ def reset_world():
 
 # ───────────────────────── Nodo ─────────────────────────
 class Node:
-    def __init__(self, nick, p2p_port=P2P_PORT, http_port=HTTP_PORT, peers=()):
+    def __init__(self, nick, p2p_port=P2P_PORT, http_port=HTTP_PORT, peers=(), version="?", updater=None):
         self.peer = secrets.token_hex(6)
+        self.version = version
+        self.updater = updater
+        self.restart_requested = False
         self.nick = nick[:24]
         self.lock = threading.RLock()
         self.role = "idle"               # idle | leader | follower | connecting
@@ -538,7 +541,8 @@ class Node:
             self.config = config
             self.epoch = 1
             self.join_password = join_password or ""
-            self.members = [{"peer": self.peer, "nick": self.nick, "ip": "", "port": self.p2p_port, "order": 0}]
+            self.members = [{"peer": self.peer, "nick": self.nick, "ip": "", "port": self.p2p_port, "order": 0,
+                             "version": self.version}]
             self.leader = {"peer": self.peer, "nick": self.nick, "ip": "127.0.0.1", "port": self.p2p_port}
             self.admin_x = x
             self.role = "leader"
@@ -632,7 +636,7 @@ class Node:
             with self.lock:
                 pids = list(self.local)
             sock.sendall(encode({"t": "hello", "v": PROTO, "gid": gid, "peer": self.peer, "nick": self.nick,
-                                 "port": self.p2p_port, "resume": resume, "pids": pids}))
+                                 "port": self.p2p_port, "resume": resume, "pids": pids, "app": self.version}))
             msg = read_frame(sock)
             if msg.get("t") == "redirect" and hops < 3:
                 sock.close()
@@ -927,7 +931,7 @@ class Node:
                     order = max((m["order"] for m in self.members), default=-1) + 1
                     member = {"peer": conn.peer, "order": order}
                     self.members.append(member)
-                member.update(nick=conn.nick, ip=ip, port=conn.port)
+                member.update(nick=conn.nick, ip=ip, port=conn.port, version=str(hello.get("app", "?"))[:16])
                 member.pop("pending_until", None)
                 self.followers[conn.peer] = conn
                 with game.lock:
@@ -1132,11 +1136,11 @@ class Node:
         with self.lock:
             rows = sorted(self.members, key=lambda m: m["order"])
             lines = [f"Game «{self.config['name']}», host change #{self.epoch - 1}.",
-                     f"{'#':<3} {'COMPUTER':<24} {'ADDRESS':<22} ROLE"]
+                     f"{'#':<3} {'COMPUTER':<24} {'ADDRESS':<22} {'VERSION':<9} ROLE"]
             for i, m in enumerate(rows):
                 role = "host" if m["peer"] == self.peer else ("reconnecting" if m.get("pending_until") else "")
                 addr = f"{m.get('ip') or lan_ip()}:{m.get('port')}"
-                lines.append(f"{i + 1:<3} {m.get('nick', '?'):<24} {addr:<22} {role}")
+                lines.append(f"{i + 1:<3} {m.get('nick', '?'):<24} {addr:<22} {m.get('version', '?'):<9} {role}")
         lines.append("If the host leaves, the next computer on the list takes over.")
         return "\n".join(lines)
 
@@ -1358,6 +1362,11 @@ class Node:
         if kind == "quit":
             threading.Thread(target=self._quit_soon, daemon=True).start()
             return {"ok": True}
+        if kind == "restartUpdate":
+            if self.updater is None or self.updater.staged() is None:
+                return {"error": "no_update", "reason": "No hay ninguna actualización preparada."}
+            self.restart_requested = True       # el programa principal instala y vuelve a arrancar
+            return {"ok": True}
         if kind == "info":
             return {"password": False}
         return {"error": "bad_request"}
@@ -1376,7 +1385,8 @@ class Node:
             notice = self.notice if time.monotonic() - self.notice_at < 6 else ""
             return {"nick": self.nick, "role": self.role, "game": game_info, "games": self.games(),
                     "admin": self.admin_x is not None, "notice": notice,
-                    "address": f"{lan_ip()}:{self.p2p_port}"}
+                    "address": f"{lan_ip()}:{self.p2p_port}", "version": self.version,
+                    "update": self.updater.info() if self.updater else None}
 
     def _ui_enter(self, data):
         gid = data.get("gid")

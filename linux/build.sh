@@ -12,7 +12,8 @@ STAGE=$OUT/$NAME
 rm -rf "$STAGE"
 mkdir -p "$STAGE/maggar/web"
 cp "$HERE/install.sh" "$HERE/uninstall.sh" "$HERE/README.md" "$STAGE/"
-cp "$HERE/maggar/maggar.py" "$HERE/maggar/node.py" "$HERE/maggar/adminkey.py" "$STAGE/maggar/"
+cp "$HERE/maggar/maggar.py" "$HERE/maggar/node.py" "$HERE/maggar/adminkey.py" "$HERE/maggar/updater.py" \
+   "$STAGE/maggar/"
 cp "$HERE/../server.py" "$STAGE/maggar/server.py"
 cp "$HERE/maggar/web/index.html" "$HERE/maggar/web/script.js" "$HERE/maggar/web/styles.css" \
    "$HERE/maggar/web/icon.svg" "$STAGE/maggar/web/"

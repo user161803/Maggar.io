@@ -1,0 +1,24 @@
+# Pasa las pruebas de la app de Linux en cada cambio, con la versión más antigua de Python
+# que se admite (la de Ubuntu 20.04) y una reciente.
+name: Pruebas
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-22.04       # la última imagen que aún tiene Python 3.8
+    strategy:
+      matrix:
+        python: ["3.8", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compilar
+        run: python -m py_compile server.py linux/maggar/*.py
+      - name: Pruebas
+        run: python -m unittest discover -v linux/tests
