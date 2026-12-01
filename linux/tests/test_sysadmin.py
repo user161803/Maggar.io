@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import adminkey  # noqa: E402
 import sysadmin  # noqa: E402
+import sysconsole  # noqa: E402
 from test_p2p import api, free_port, wait_for  # noqa: E402
 
 
@@ -75,6 +76,29 @@ class SysadminTest(unittest.TestCase):
         net = self.network()
         g = wait_for(lambda: net.game(gid))
         self.assertEqual(len(wait_for(lambda: len(net.node_list()) == 3 and net.node_list())), 3)
+
+        # La consola de sysadmin, como la usaría una persona
+        con = sysconsole.Console(net, confirm=lambda q: True)
+        self.assertIn("node <equipo|all> status", con.run_line("help"))
+        self.assertIn("rule <name> <value>", con.run_line("help game"))
+        self.assertIn("Sala", con.run_line("games"))
+        self.assertIn("anfitrión de «Sala»", con.run_line("nodes"))
+        self.assertIn("comando de partida", con.run_line("list"))
+        self.assertIn("Usando «Sala»", con.run_line("use 1"))
+        self.assertEqual(con.prompt(), "sysadmin [Sala]> ")
+        self.assertIn("classic", con.run_line("list"))                # la lista de la partida
+        self.assertIn("Speed x2", con.run_line("speed all 2"))
+        self.assertIn("Game paused", con.run_line("pause 5m cenamos"))
+        self.assertIn("Game resumed", con.run_line('game Sala resume'))
+        self.assertIn("«Sala»: Rule start_mass = 20", con.run_line("all rule start_mass 20"))
+        self.assertIn("Papel:             jugando", con.run_line("node B status"))
+        self.assertIn("allow_create=no", con.run_line("node all nocreate"))
+        self.assertIn("allow_create=yes", con.run_line("node all create"))
+        self.assertIn("Message shown", con.run_line('game 1 notice "Hola a todos"'))
+        self.assertEqual(wait_for(lambda: api(C, type="lobby")["notice"]), "📢 Hola a todos")
+        self.assertIn("Ya no hay ninguna partida", con.run_line("use"))
+        self.assertIn("Comando desconocido", con.run_line("blah"))
+        self.assertIn("Error: No veo ninguna partida", con.run_line("game nada list"))
 
         # Reglas en caliente con la clave de fábrica
         self.assertIn("speed = 900", net.admin(g, "rule speed 900"))

@@ -1,6 +1,6 @@
 """
 Cliente del sysadmin de la red: descubre los equipos y partidas de la red local y les manda
-peticiones firmadas. Lo usa el menú de la terminal (tui.py, «maggar --admin»).
+peticiones firmadas. Lo usa la consola de sysadmin (sysconsole.py, «maggar --admin»).
 
 Dos formas de firmar:
   - con la clave de sysadmin de fábrica (archivo ~/.config/maggar/sysadmin.key, cifrado con

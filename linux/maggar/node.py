@@ -19,6 +19,7 @@ import json
 import os
 import queue
 import secrets
+import shlex
 import socket
 import struct
 import threading
@@ -1164,6 +1165,10 @@ class Node:
             return self._peers_text()
         if cmd == "notice":
             text = line.split(None, 1)[1].strip() if len(parts) > 1 else ""
+            try:
+                text = " ".join(shlex.split(text))      # notice "Hola a todos" → sin comillas
+            except ValueError:
+                pass
             if not text:
                 return "Usage: notice <text>"
             self.broadcast_notice(text)

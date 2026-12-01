@@ -5,7 +5,7 @@ Maggar.io para Linux: juego en red local sin servidor central.
     maggar                    Abre el juego en una ventana
     maggar --train 60         Entrena la IA 60 minutos (sin ventana)
     maggar --update           Busca e instala ya la última versión
-    maggar --admin            Menú de sysadmin de toda la red, en la terminal
+    maggar --admin            Consola de sysadmin de toda la red (escribe «help»)
     maggar --help             Todas las opciones
 
 Los datos (IA aprendida, bloqueos y registros) se guardan en ~/.local/share/maggar.
@@ -297,7 +297,7 @@ def admin_keys(args):
 def run_admin(args):
     import adminkey
     import sysadmin
-    import tui
+    import sysconsole
     path = args.admin_key or sysadmin.key_path()
     peers = []
     import node as nodemod
@@ -324,13 +324,12 @@ def run_admin(args):
             except ValueError as e:
                 print(f"  {e}")
     else:
-        print(f"No tienes clave de sysadmin ({path}): podrás administrar partidas con su clave de admin.")
-        print("Para controlar toda la red, créala con: maggar --admin-keygen")
-        time.sleep(1.5)
+        print(f"No tienes clave de sysadmin ({path}): podrás administrar partidas con su clave de admin")
+        print("(«login <partida>»). Para controlar toda la red, créala con: maggar --admin-keygen")
     try:
-        tui.run(peers, password, path)
+        sysconsole.run(peers, password, path, os.path.join(state_dir(), "sysadmin_history"))
     except KeyboardInterrupt:
-        pass
+        print()
 
 
 def main():
@@ -353,7 +352,7 @@ def main():
     parser.add_argument("--no-update", action="store_true", help="no buscar actualizaciones esta vez")
     parser.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--keep-window", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--admin", action="store_true", help="menú de sysadmin de toda la red, en la terminal")
+    parser.add_argument("--admin", action="store_true", help="consola de sysadmin de toda la red, en la terminal")
     parser.add_argument("--admin-keygen", action="store_true", help="crear la clave de sysadmin (una sola vez)")
     parser.add_argument("--admin-passwd", action="store_true", help="cambiar la contraseña de la clave de sysadmin")
     parser.add_argument("--admin-pubkey", action="store_true", help="mostrar la clave pública para sysadmin_keys.txt")

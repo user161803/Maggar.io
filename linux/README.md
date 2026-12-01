@@ -66,28 +66,76 @@ Quien crea la partida empieza con los comandos ya desbloqueados. Si abres `magga
 
 ## Sysadmin de toda la red
 
-`maggar --admin` abre, en la terminal, un menú para administrar **todas las partidas y todos los equipos de la red local** a la vez. Se maneja con el teclado: ↑/↓ para moverse, Intro para elegir y Esc para volver. Sirve también entrando por SSH en cualquier equipo con la app.
+`maggar --admin` abre en la terminal una **consola de sysadmin** para administrar todas las partidas y todos los equipos de la red local. Funciona igual que la consola de una partida: escribes un comando, te contesta, y `help` los lista todos. Sirve también entrando por SSH en cualquier equipo con la app. Con la flecha arriba recuperas los comandos anteriores y con Tab se completan.
 
 ```text
-Red local
-  ▸ Partidas (2)                 → jugadores, pausa, reglas, bots, comida, virus, avisos,
-    Equipos (14)                   claves, bloqueos, consola y terminar la partida
-    Acciones en toda la red      → pausar o reanudar todo, aviso a todos, una regla en todas,
-    Buscar equipos en una IP…      terminar todas, impedir crear partidas, actualizar todos
-    Clave de sysadmin cargada
-    Salir
+sysadmin> games
+#   PARTIDA                    ANFITRIÓN              JUG BOTS EQUIPOS  VERSIÓN
+1   Recreo 3ºB                 aula-01                  2    4       2  1.1.0
+sysadmin> use 1
+Usando «Recreo 3ºB» (anfitrión: aula-01). Escribe sus comandos; «use» para dejarla.
+sysadmin [Recreo 3ºB]> rule speed 800
+Rule speed = 800. Applies right away to everyone.
+sysadmin [Recreo 3ºB]> use
+sysadmin> all pause 2m merienda
+«Recreo 3ºB»: Game paused for 2 min. Players see: "merienda"
+sysadmin> node aula-03 nocreate
+aula-03: allow_create=no
 ```
 
-| Qué | Dónde |
+**Ver la red**
+
+| Comando | Qué hace |
 |---|---|
-| **Jugadores** de cualquier partida | Dar, quitar o fijar masa, matar, dividir, congelar, modo dios, velocidad, teletransportar, renombrar, color, expulsar, vetar nombre, bloquear IP |
-| **Reglas en caliente** | Tamaño del mapa, velocidad, masa inicial, cuánto más grande hay que ser para comer, máximo de células, masas mínimas para dividirse y soltar masa, masa máxima, pérdida de masa, velocidad de la masa soltada y masa de los virus. Se mantienen aunque cambie el anfitrión |
-| **Equipos** | Estado (versión, partida, papel, actualizaciones), impedir que cree partidas o que se una a ellas (se guarda en el equipo), sacarlo de su partida, aviso en su pantalla, forzar que se actualice |
-| **Toda la red** | Pausar y reanudar todas las partidas, aviso a todos, cambiar una regla o los bots en todas, terminar todas, impedir o permitir crear partidas en todos los equipos, actualizar todos |
+| `help` | Lista los comandos de sysadmin |
+| `help game` | Lista los comandos de partida |
+| `games` | Partidas de la red, numeradas |
+| `nodes` | Equipos de la red, numerados, con su estado y límites |
+| `find <ip[:puerto]>` | Busca equipos también en esa dirección (si la red bloquea los anuncios) |
+
+**Claves**
+
+| Comando | Qué hace |
+|---|---|
+| `unlock` | Desbloquea la clave de sysadmin, que manda en todo |
+| `lock` | Vuelve a bloquear las claves |
+| `login <partida>` | Usa la clave de admin de una partida (solo para esa partida) |
+
+**Partidas**
+
+| Comando | Qué hace |
+|---|---|
+| `use <partida>` | Elige una partida: después escribes sus comandos tal cual (`list`, `kill ana`, `pause 5m`, `rule speed 800`…) |
+| `use` | Deja de usarla |
+| `game <partida> <comando>` | Un comando en una partida sin elegirla (`game 2 list`) |
+| `all <comando>` | Un comando en **todas** las partidas (`all pause 5m cenamos`, `all notice "Recogemos"`, `all rule speed 800`, `all bots 4 neural`) |
+| `end <partida\|all> [motivo]` | Termina la partida, o todas, para todos (pide confirmación) |
+
+**Equipos** (necesitan la clave de sysadmin)
+
+| Comando | Qué hace |
+|---|---|
+| `node <equipo\|all> status` | Versión, partida, papel, límites y actualizaciones |
+| `node <equipo\|all> nocreate` / `create` | Impide o permite que cree partidas (se guarda en el equipo) |
+| `node <equipo\|all> nojoin` / `join` | Impide o permite que se una a partidas |
+| `node <equipo\|all> leave [motivo]` | Lo saca de su partida |
+| `node <equipo\|all> notice <texto>` | Muestra un aviso en su pantalla |
+| `node <equipo\|all> update` | Fuerza que se actualice (se reinicia si hay versión nueva) |
+
+Para salir, `quit`.
+
+**Cómo nombrarlos:**
+- `<partida>` es el número de `games`, el nombre (vale el principio) o el id.
+- `<equipo>` es el número de `nodes`, el nombre (vale el principio), la IP o `IP:puerto`.
+- Los nombres con espacios van entre comillas.
+
+**Comandos de partida:** son los mismos que en la consola de `server.py` y en la de <kbd>F2</kbd>: `list`, `status`, `pause`, `resume`, `mass`, `give`, `shrink`, `kill`, `split`, `reset`, `freeze`, `god`, `speed`, `tp`, `rename`, `color`, `kick`, `ban`, `unban`, `ipban`, `ipunban`, `ipbans`, `trust`, `untrust`, `trusted`, `password`, `bots`, `brain`, `food`, `viruses`, `rules`, `rule`, `peers`, `notice` y `adminpass`. Escribe `help game` para ver cómo se usan.
+
+Las reglas que se pueden cambiar en plena partida son `world`, `speed`, `start_mass`, `eat_ratio`, `max_cells`, `min_split`, `min_eject`, `max_cell_mass`, `decay`, `eject_speed` y `virus_mass`. `rules` muestra sus valores y márgenes, y se mantienen aunque cambie el anfitrión.
 
 ### La clave de sysadmin de fábrica
 
-Para mandar en todo, el menú firma cada petición con la **clave de sysadmin**. El código lleva su parte **pública**, en `linux/maggar/sysadmin_keys.txt`, así que todos los equipos con la app la reconocen sin configurar nada. La parte privada solo existe en el equipo del sysadmin, cifrada con su contraseña.
+Para mandar en todo, la consola firma cada petición con la **clave de sysadmin**. El código lleva su parte **pública**, en `linux/maggar/sysadmin_keys.txt`, así que todos los equipos con la app la reconocen sin configurar nada. La parte privada solo existe en el equipo del sysadmin, cifrada con su contraseña.
 
 Para crearla, una sola vez:
 
@@ -101,7 +149,7 @@ Copia la línea que muestra (la clave pública) a `linux/maggar/sysadmin_keys.tx
 - `maggar --admin-passwd` cambia la contraseña.
 - **Haz una copia de seguridad de `sysadmin.key`:** sin ella no hay forma de recuperar la clave.
 
-Sin la clave de sysadmin, el menú sigue sirviendo para las partidas: pide la clave de admin de cada una al entrar en ella. Para controlar equipos y para las acciones en toda la red, la clave de sysadmin es obligatoria.
+Sin la clave de sysadmin, la consola sigue sirviendo para las partidas: con `login <partida>` usas la clave de admin de cada una. Para controlar equipos y para las acciones en toda la red, la clave de sysadmin es obligatoria.
 
 **Por qué en el código va solo la parte pública:** el repositorio es público. Si llevara la clave secreta, aunque fuera cifrada, cualquiera podría sacarla, porque el código que la descifra también estaría ahí. Con la clave pública, ver el código no permite firmar nada.
 
@@ -166,7 +214,7 @@ maggar --name "Portátil de Ana"   # nombre de este equipo en la red
 maggar --no-window --stay         # sin ventana (abre tú la dirección que muestra)
 maggar --train 60 --workers 4     # entrenar la IA 60 minutos con 4 núcleos
 maggar --update                   # instalar ya la última versión
-maggar --admin                    # menú de sysadmin de toda la red
+maggar --admin                    # consola de sysadmin de toda la red
 maggar --admin --peer 10.0.0.5    # … buscando también en esa dirección
 ```
 
