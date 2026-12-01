@@ -68,6 +68,7 @@ MAX_CELL_MASS = 22500
 EAT_RATIO = 1.01            # hay que ser un 25 % más masivo para comer
 DECAY_PER_SEC = 0.000       # pérdida de masa de las células grandes
 FRICTION = 0.9              # frenado de impulsos por tick
+SPEED = 570                 # velocidad base (px/s de una célula de masa 1)
 
 NEURAL_BOTS = 6             # bots con red neuronal que aprenden de sus errores
 CLASSIC_BOTS = 2            # bots con reglas fijas (rival de referencia para comparar)
@@ -133,7 +134,7 @@ def radius(mass):
 
 def speed(mass):
     """Velocidad en px/s: cuanto más masa, más lento."""
-    return 570 * mass ** -0.35
+    return SPEED * mass ** -0.35
 
 
 def merge_delay(mass):
@@ -1492,6 +1493,7 @@ def build_state(p, vw, vh):
         "rank": next((i + 1 for i, q in enumerate(ranking) if q is p), 0),
         "mass": int(total_mass(p)),
         "paused": pause_info(),
+        "world": WORLD,
     }
 
 
@@ -1775,6 +1777,9 @@ Admin commands (put names with spaces in quotes):
   brain reset                   Forget everything learned (keeps a backup)
   food <n>                      Set the amount of food on the map
   viruses <n>                   Set the number of viruses
+  rules                         Show the game rules that can be changed live
+  rule <name> <value>           Change one (rule speed 800, rule world 8000)
+  rule <name> default           Back to its default value
 
 <player> can be a name (a prefix works: "ana" finds "Anabel"),
 an id from "list", or a group: all, bots, humans.
@@ -2252,6 +2257,72 @@ def cmd_viruses(args):
     return f"Viruses on the map: {VIRUS_COUNT} (max {VIRUS_MAX})."
 
 
+# ───────── Reglas que se pueden cambiar en plena partida ─────────
+# nombre → (variable global, mínimo, máximo, es entero, descripción)
+RULES = {
+    "world":         ("WORLD", 1000, 20000, True, "side of the map, in px"),
+    "speed":         ("SPEED", 50, 3000, False, "base speed (bigger cells are slower)"),
+    "start_mass":    ("START_MASS", 1, 1000, False, "mass when you (re)spawn"),
+    "eat_ratio":     ("EAT_RATIO", 1.0, 3.0, False, "how much bigger you must be to eat (1.25 = 25 %)"),
+    "max_cells":     ("MAX_CELLS", 1, 64, True, "max cells per player after splitting"),
+    "min_split":     ("MIN_SPLIT_MASS", 2, 1000, False, "min mass of a cell to split"),
+    "min_eject":     ("MIN_EJECT_MASS", 2, 1000, False, "min mass of a cell to eject mass (W)"),
+    "max_cell_mass": ("MAX_CELL_MASS", 100, 200000, False, "max mass of a single cell"),
+    "decay":         ("DECAY_PER_SEC", 0.0, 0.05, False, "mass lost per second by big cells (0.002 = 0.2 %)"),
+    "eject_speed":   ("EJECT_SPEED", 100, 3000, False, "speed of ejected mass"),
+    "virus_mass":    ("VIRUS_MASS", 20, 1000, False, "mass of new viruses"),
+}
+RULE_DEFAULTS = {name: globals()[var] for name, (var, *_rest) in RULES.items()}
+
+
+def rules_dict():
+    return {name: globals()[var] for name, (var, *_rest) in RULES.items()}
+
+
+def set_rule(name, value):
+    """Cambia una regla y adapta lo que ya hay en el mapa. Devuelve el valor aplicado."""
+    var, lo, hi, is_int, _ = RULES[name]
+    value = clamp(value, lo, hi)
+    value = int(round(value)) if is_int else float(value)
+    globals()[var] = value
+    if name == "world":
+        # Todo lo que haya quedado fuera del mapa nuevo vuelve dentro
+        for p in players.values():
+            for c in p["cells"]:
+                r = min(radius(c["m"]), value / 2)
+                c["x"], c["y"] = clamp(c["x"], r, value - r), clamp(c["y"], r, value - r)
+            p["target"] = (clamp(p["target"][0], 0, value), clamp(p["target"][1], 0, value))
+            if p.get("wander"):
+                p["wander"] = None
+        for f in food:
+            if f["x"] > value - 20 or f["y"] > value - 20:
+                f["x"], f["y"] = random.uniform(20, value - 20), random.uniform(20, value - 20)
+        for v in viruses + ejected:
+            v["x"], v["y"] = clamp(v["x"], 20, value - 20), clamp(v["y"], 20, value - 20)
+    return value
+
+
+def cmd_rules(args):
+    lines = [f"{'RULE':<14} {'VALUE':>10} {'DEFAULT':>10}  WHAT"]
+    for name, (var, lo, hi, is_int, desc) in RULES.items():
+        cur, default = globals()[var], RULE_DEFAULTS[name]
+        mark = "*" if cur != default else " "
+        lines.append(f"{name:<14} {cur:>10g}{mark}{default:>10g}  {desc} ({lo:g} to {hi:g})")
+    lines.append("* = changed. Change with: rule <name> <value>   or   rule <name> default")
+    return "\n".join(lines)
+
+
+def cmd_rule(args):
+    need(args, 2, "rule <name> <value|default>   (type \"rules\" to see them)")
+    name = args[0].lower()
+    if name not in RULES:
+        raise AdminError(f'Unknown rule "{args[0]}". Type "rules" to see them.')
+    value = RULE_DEFAULTS[name] if args[1].lower() == "default" else parse_number(args[1])
+    applied = set_rule(name, value)
+    extra = " (clamped to its limits)" if applied != value else ""
+    return f"Rule {name} = {applied:g}{extra}. Applies right away to everyone."
+
+
 COMMANDS = {
     "help": cmd_help, "?": cmd_help,
     "list": cmd_list,
@@ -2284,6 +2355,8 @@ COMMANDS = {
     "brain": cmd_brain,
     "food": cmd_food,
     "viruses": cmd_viruses,
+    "rules": cmd_rules,
+    "rule": cmd_rule,
 }
 
 

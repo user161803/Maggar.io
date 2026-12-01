@@ -1,0 +1,9 @@
+# Claves PÚBLICAS de sysadmin de fábrica: todos los equipos con la app aceptan los comandos
+# firmados con la clave privada que corresponde a cualquiera de estas líneas.
+#
+# Para añadir la tuya:
+#   1. En tu equipo:  maggar --admin-keygen     (te pide una contraseña y guarda la privada cifrada)
+#   2. Copia aquí la línea que te muestra (una clave por línea; lo que va tras # es un comentario).
+#   3. Publica una versión: con las actualizaciones automáticas, llega a todos los equipos.
+#
+# Para retirar una clave, borra su línea y publica otra versión.

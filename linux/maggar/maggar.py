@@ -5,6 +5,7 @@ Maggar.io para Linux: juego en red local sin servidor central.
     maggar                    Abre el juego en una ventana
     maggar --train 60         Entrena la IA 60 minutos (sin ventana)
     maggar --update           Busca e instala ya la última versión
+    maggar --admin            Menú de sysadmin de toda la red, en la terminal
     maggar --help             Todas las opciones
 
 Los datos (IA aprendida, bloqueos y registros) se guardan en ~/.local/share/maggar.
@@ -250,8 +251,86 @@ def run_app(args):
         if staged is not None:
             upd.apply(staged)
         node.http.server_close()
-        restart(["--after-update", "--keep-window"])
+        restart(["--after-update"] + ([] if args.no_window else ["--keep-window"]))
     print("Hasta pronto.")
+
+
+def admin_keys(args):
+    """maggar --admin-keygen / --admin-passwd / --admin-pubkey."""
+    import adminkey
+    import sysadmin
+    path = args.admin_key or sysadmin.key_path()
+
+    def new_password():
+        while True:
+            pw = getpass.getpass("Contraseña para proteger la clave (mínimo 8): ")
+            if len(pw) < 8:
+                print("  Tiene que tener al menos 8 caracteres.")
+                continue
+            if getpass.getpass("Repítela: ") != pw:
+                print("  No coinciden.")
+                continue
+            return pw
+
+    if args.admin_keygen:
+        if os.path.exists(path):
+            sys.exit(f"Ya tienes una clave en {path}. Bórrala a mano si de verdad quieres otra.")
+        print("Vas a crear la clave de sysadmin de la red. La parte privada se queda en este equipo,")
+        print("cifrada con la contraseña que elijas; la pública es la que se pone en el código.")
+        data = adminkey.seal_private(adminkey.new_private_key(), new_password())
+        sysadmin.save_key_file(data, path)
+        print(f"\nClave guardada en {path} (solo la puede leer tu usuario).")
+        print("Haz una copia de seguridad de ese archivo: sin él no hay forma de recuperarla.")
+    elif args.admin_passwd:
+        data = sysadmin.load_key_file(path)
+        x = adminkey.unseal_private(data, getpass.getpass("Contraseña actual: "))
+        sysadmin.save_key_file(adminkey.seal_private(x, new_password()), path)
+        print("Contraseña cambiada.")
+        return
+    data = sysadmin.load_key_file(path)
+    print(f"\nHuella: {adminkey.fingerprint(data['pub'])}")
+    print("Para que todos los equipos acepten esta clave, añade esta línea a linux/maggar/sysadmin_keys.txt")
+    print("y publica una versión (las actualizaciones automáticas la llevan a todos):\n")
+    print(f"{data['pub']}  # {getpass.getuser()}, {time.strftime('%Y-%m-%d')}, {adminkey.fingerprint(data['pub'])}")
+
+
+def run_admin(args):
+    import adminkey
+    import sysadmin
+    import tui
+    path = args.admin_key or sysadmin.key_path()
+    peers = []
+    import node as nodemod
+    for text in args.peer or []:
+        addr = nodemod.parse_addr(text)
+        if addr is None:
+            sys.exit(f"--peer {text}: no es una dirección válida.")
+        peers.append(addr)
+    password = None
+    if os.path.exists(path):
+        data = sysadmin.load_key_file(path)
+        while True:
+            try:
+                password = getpass.getpass("Contraseña de la clave de sysadmin (Intro = entrar sin ella): ")
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
+            if not password:
+                password = None
+                break
+            try:
+                adminkey.unseal_private(data, password)
+                break
+            except ValueError as e:
+                print(f"  {e}")
+    else:
+        print(f"No tienes clave de sysadmin ({path}): podrás administrar partidas con su clave de admin.")
+        print("Para controlar toda la red, créala con: maggar --admin-keygen")
+        time.sleep(1.5)
+    try:
+        tui.run(peers, password, path)
+    except KeyboardInterrupt:
+        pass
 
 
 def main():
@@ -274,11 +353,17 @@ def main():
     parser.add_argument("--no-update", action="store_true", help="no buscar actualizaciones esta vez")
     parser.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--keep-window", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--admin", action="store_true", help="menú de sysadmin de toda la red, en la terminal")
+    parser.add_argument("--admin-keygen", action="store_true", help="crear la clave de sysadmin (una sola vez)")
+    parser.add_argument("--admin-passwd", action="store_true", help="cambiar la contraseña de la clave de sysadmin")
+    parser.add_argument("--admin-pubkey", action="store_true", help="mostrar la clave pública para sysadmin_keys.txt")
+    parser.add_argument("--admin-key", metavar="ARCHIVO", help="usar otra clave de sysadmin (por defecto ~/.config/maggar/sysadmin.key)")
     parser.add_argument("--version", action="version", version=f"maggar {VERSION}")
     args = parser.parse_args()
 
     os.environ["MAGGAR_DATA_DIR"] = data_dir(args.data_dir)
-    interactive = args.update or args.check_update or args.auto_update
+    interactive = (args.update or args.check_update or args.auto_update or args.admin
+                   or args.admin_keygen or args.admin_passwd or args.admin_pubkey)
     if not interactive and (sys.stdout is None or not sys.stdout.isatty()):
         # Lanzado desde el menú de aplicaciones: lo que se escribiría en la terminal va a un registro.
         out = open(log_file(), "a", buffering=1, encoding="utf-8")
@@ -288,6 +373,19 @@ def main():
 
     if args.update or args.check_update or args.auto_update:
         update_command(args)
+        return
+    if args.admin_keygen or args.admin_passwd or args.admin_pubkey:
+        try:
+            admin_keys(args)
+        except FileNotFoundError:
+            sys.exit("Todavía no tienes clave de sysadmin. Créala con: maggar --admin-keygen")
+        except ValueError as e:
+            sys.exit(str(e))
+        except (EOFError, KeyboardInterrupt):
+            print()
+        return
+    if args.admin:
+        run_admin(args)
         return
     if args.train is not None:
         import server

@@ -52,6 +52,7 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 EXTRA_HELP = """
 P2P (this app):
   peers                         Computers in the game, and which one is the host
+  notice <text>                 Show a message to every player in the game
   adminpass <new password>      Change the admin password for everyone
   login / logout                (terminal only) Unlock / lock the admin commands
 """.rstrip("\n")
@@ -225,6 +226,7 @@ def make_snapshot():
         "ip_bans": dict(game.ip_bans),
         "trusted": list(game.trusted_ips),
         "banned": dict(game.banned),
+        "rules": game.rules_dict(),
     }
 
 
@@ -267,6 +269,9 @@ def restore_snapshot(st, live_peers):
     game.banned.clear()
     game.banned.update(st["banned"])
     game.kicked.clear()
+    for name, value in (st.get("rules") or {}).items():
+        if name in game.RULES:
+            game.set_rule(name, value)
     if neural:
         game.ensure_brain()
 
@@ -285,6 +290,8 @@ def reset_world():
     game.banned.clear()
     game.FOOD_COUNT = DEFAULT_FOOD
     game.VIRUS_COUNT = DEFAULT_VIRUSES
+    for name, value in game.RULE_DEFAULTS.items():
+        game.set_rule(name, value)
 
 
 # ───────────────────────── Nodo ─────────────────────────
@@ -322,6 +329,11 @@ class Node:
         self.notice_at = 0.0
         self.ui_seen = 0.0
         self.ui_closing = 0.0
+        self.notice_for = 6.0
+        self.started = time.time()
+        self.policy = load_policy()       # lo que el sysadmin permite hacer a este equipo
+        self.factory_keys = adminkey.load_factory_keys()
+        self.sys_fails = {}               # ip → [fallos seguidos, bloqueado hasta]
         self.stopping = False
         self._listen(p2p_port)
         self.http = self._http(http_port)
@@ -400,10 +412,10 @@ class Node:
 
     def _beacon(self):
         with self.lock:
-            if self.role != "leader" or self.config is None:
-                return None
-            info = self._game_info()
-        return json.dumps({"maggar": PROTO, "game": info}).encode("utf-8")
+            msg = {"maggar": PROTO, "node": self._node_public()}
+            if self.role == "leader" and self.config is not None:
+                msg["game"] = self._game_info()
+        return json.dumps(msg).encode("utf-8")
 
     def _send_beacon(self):
         data = self._beacon()
@@ -514,6 +526,8 @@ class Node:
     # ════════════════════ Crear, entrar y salir ════════════════════
     def create_game(self, name, join_password, admin_password, n_ia, n_classic):
         name = (name or "").strip()[:30] or f"Partida de {self.nick}"
+        if not self.policy.get("allow_create", True):
+            raise ValueError("El sysadmin ha desactivado crear partidas en este equipo.")
         if not admin_password:
             raise ValueError("Hace falta una clave de administración.")
         salt = adminkey.new_salt()
@@ -552,6 +566,8 @@ class Node:
 
     def enter_game(self, ip, port, gid, password):
         """Entra en una partida de otro equipo. Lanza Refused si no le dejan."""
+        if not self.policy.get("allow_join", True):
+            raise Refused({"error": "policy", "reason": "El sysadmin ha desactivado unirse a partidas en este equipo."})
         self.leave_game()
         with self.lock:
             self.join_password = password or ""
@@ -740,6 +756,23 @@ class Node:
             self._notify(f"{msg['leader'].get('nick', 'El anfitrión')} ha salido; buscando nuevo anfitrión…")
             conn.close()
             threading.Thread(target=self._failover, args=(msg["leader"]["peer"], False), daemon=True).start()
+        elif t == "notice":
+            with self.lock:
+                if conn is not self.leader_conn:
+                    return
+            self._notify(str(msg.get("text", ""))[:300], 15)
+        elif t == "gameover":
+            reason = str(msg.get("reason") or "La partida ha terminado.")[:300]
+            with self.lock:
+                if conn is not self.leader_conn:
+                    return
+                self.leader_conn = None
+                self.role = "idle"
+                self.config = None
+                for pid in self.local:
+                    self.kicked_local[pid] = reason
+            conn.close()
+            self._notify(reason, 15)
         elif t == "kicked_peer":
             with self.lock:
                 if conn is not self.leader_conn:
@@ -863,9 +896,10 @@ class Node:
             entry[1] = {"error": "host_changed"}
             entry[0].set()
 
-    def _notify(self, text):
+    def _notify(self, text, seconds=6.0):
         self.notice = text
         self.notice_at = time.monotonic()
+        self.notice_for = seconds
         log(text)
 
     def request(self, msg, timeout=REQUEST_TIMEOUT):
@@ -902,6 +936,9 @@ class Node:
         sock.settimeout(5.0)
         try:
             hello = read_frame(sock)
+            if hello.get("t") in ("sysinfo", "syschal"):
+                self._sys_session(sock, ip, hello)
+                return
             if hello.get("t") == "info":
                 sock.sendall(encode({"t": "info", "game": self._info_for_probe()}))
                 sock.close()
@@ -1125,6 +1162,12 @@ class Node:
             return game.ADMIN_HELP + "\n\n" + EXTRA_HELP.strip("\n")
         if cmd == "peers":
             return self._peers_text()
+        if cmd == "notice":
+            text = line.split(None, 1)[1].strip() if len(parts) > 1 else ""
+            if not text:
+                return "Usage: notice <text>"
+            self.broadcast_notice(text)
+            return "Message shown to every player in the game."
         if cmd == "__adminkey" and len(parts) == 3:
             with self.lock:
                 self.config = dict(self.config, admin_salt=parts[1], admin_pub=parts[2])
@@ -1232,6 +1275,229 @@ class Node:
             if reason is not None:
                 c.send({"t": "kicked_peer", "reason": reason})
                 threading.Timer(0.3, c.close).start()
+
+    # ════════════════════ Sysadmin de la red ════════════════════
+    # Cualquier equipo atiende, en su mismo puerto TCP, peticiones del menú de sysadmin
+    # («maggar --admin»). Cada petición usa su propia conexión: el equipo da un reto de un
+    # solo uso y la petición tiene que venir firmada sobre ese reto, con una clave de
+    # sysadmin de fábrica (sysadmin_keys.txt) o, para lo que afecta solo a una partida,
+    # con la clave de administración de esa partida.
+    GAME_OPS = ("admin", "gamestate", "endgame", "gamenotice")
+    NODE_OPS = ("status", "policy", "leave", "notice", "update")
+
+    def _node_public(self):
+        """Lo que cualquiera ve de este equipo en la red (llamar con self.lock cogido)."""
+        game_name = self.config["name"] if self.config else None
+        upd = self.updater.info() if self.updater else {}
+        return {"peer": self.peer, "nick": self.nick, "port": self.p2p_port, "version": self.version,
+                "role": self.role, "gid": self.config["gid"] if self.config else None, "game": game_name,
+                "policy": dict(self.policy), "uptime": int(time.time() - self.started),
+                "update": upd.get("state"), "sysadmin_keys": len(self.factory_keys)}
+
+    def _sys_session(self, sock, ip, first):
+        if first.get("t") == "sysinfo":
+            with self.lock:
+                info = {"t": "sysinfo", "node": self._node_public()}
+                if self.role == "leader" and self.config:
+                    info["game"] = self._game_info()
+                    info["admin_salt"] = self.config["admin_salt"]
+                elif self.role == "follower" and self.leader:
+                    info["leader"] = {"ip": self.leader["ip"], "port": self.leader["port"]}
+            sock.sendall(encode(info))
+            sock.close()
+            return
+        fails = self.sys_fails.get(ip, [0, 0.0])
+        if fails[1] > time.monotonic():
+            sock.sendall(encode({"t": "sysres", "ok": False, "error": "locked",
+                                 "out": f"Too many bad signatures from {ip}; wait {int(fails[1] - time.monotonic()) + 1} s."}))
+            sock.close()
+            return
+        nonce = secrets.token_hex(16)
+        sock.sendall(encode({"t": "syschal", "nonce": nonce, "peer": self.peer}))
+        req = read_frame(sock)
+        cmd = req.get("cmd")
+        if req.get("t") != "sysreq" or not isinstance(cmd, dict):
+            raise ValueError("petición de sysadmin no válida")
+        reply = self._sys_verify_and_run(ip, nonce, req, cmd)
+        reply["t"] = "sysres"
+        sock.settimeout(30)
+        sock.sendall(encode(reply))
+        sock.close()
+
+    def _sys_verify_and_run(self, ip, nonce, req, cmd):
+        op = cmd.get("op")
+        if op not in self.GAME_OPS + self.NODE_OPS:
+            return {"ok": False, "error": "bad_op", "out": f"Unknown operation {op!r}."}
+        message = adminkey.sys_message(self.peer, nonce, cmd)
+        e, s = req.get("e"), req.get("s")
+        auth = req.get("auth")
+        with self.lock:
+            config, role = self.config, self.role
+            leader = dict(self.leader) if self.leader else None
+        if op in self.GAME_OPS:
+            if config is None or cmd.get("gid") != config["gid"]:
+                return {"ok": False, "error": "no_game", "out": "That game isn't on this computer any more."}
+            if role != "leader":
+                out = {"ok": False, "error": "not_host", "out": "This computer isn't the host of that game."}
+                if leader:
+                    out["leader"] = {"ip": leader["ip"], "port": leader["port"]}
+                return out
+        if auth == "factory":
+            ok = any(adminkey.verify(k, message, e, s) for k in self.factory_keys)
+        elif auth == "game" and op in self.GAME_OPS:
+            ok = adminkey.verify(config["admin_pub"], message, e, s)
+        else:
+            ok = False
+        if not ok:
+            entry = self.sys_fails.setdefault(ip, [0, 0.0])
+            entry[0] += 1
+            if entry[0] >= 5:
+                entry[0], entry[1] = 0, time.monotonic() + 30
+            log(f"Firma de sysadmin no válida desde {ip} ({op}).")
+            if auth == "factory" and not self.factory_keys:
+                return {"ok": False, "error": "no_keys", "out": "This computer has no factory sysadmin keys."}
+            return {"ok": False, "error": "bad_signature", "out": "Wrong signature: that key or password isn't accepted here."}
+        self.sys_fails.pop(ip, None)
+        who = "sysadmin" if auth == "factory" else "game admin"
+        log(f"[{who} {ip}] {op} {cmd.get('line') or cmd.get('text') or ''}".rstrip())
+        try:
+            return getattr(self, "_sysop_" + op)(cmd)
+        except Exception as exc:
+            traceback.print_exc()
+            return {"ok": False, "error": "internal", "out": f"Error: {exc}"}
+
+    def _sysop_admin(self, cmd):
+        line = str(cmd.get("line") or "").strip()[:500]
+        if not line:
+            return {"ok": False, "out": "Empty command."}
+        return {"ok": True, "out": self._admin_command(line)}
+
+    def _sysop_gamestate(self, cmd):
+        with game.lock:
+            players = []
+            for p in sorted(game.players.values(), key=game.total_mass, reverse=True):
+                players.append({"id": p["id"], "name": p["name"], "kind": p["kind"] if p["bot"] else "human",
+                                "ip": p.get("ip", ""), "mass": int(game.total_mass(p)), "cells": len(p["cells"]),
+                                "alive": bool(p["cells"]), "frozen": bool(p.get("frozen")), "god": bool(p.get("god")),
+                                "speed": p.get("speed_mult", 1.0)})
+            rules = {name: {"value": value, "default": game.RULE_DEFAULTS[name], "min": spec[1], "max": spec[2],
+                            "desc": spec[4]} for name, value, spec in
+                     ((n, v, game.RULES[n]) for n, v in game.rules_dict().items())}
+            data = {"players": players, "rules": rules, "pause": game.pause_info(),
+                    "food": game.FOOD_COUNT, "viruses": game.VIRUS_COUNT,
+                    "password": game.ACCESS_PASSWORD is not None,
+                    "ip_bans": dict(game.ip_bans), "banned": dict(game.banned), "trusted": list(game.trusted_ips)}
+        with self.lock:
+            data["name"] = self.config["name"]
+            data["host_changes"] = self.epoch - 1
+            data["machines"] = [{"nick": m.get("nick", "?"), "ip": m.get("ip") or lan_ip(), "port": m.get("port"),
+                                 "version": m.get("version", "?"), "host": m["peer"] == self.peer}
+                                for m in sorted(self.members, key=lambda m: m["order"])]
+        return {"ok": True, "data": data}
+
+    def _sysop_endgame(self, cmd):
+        reason = str(cmd.get("reason") or "").strip()[:200] or "El administrador ha terminado la partida."
+        name = self.config["name"] if self.config else "?"
+        threading.Thread(target=self.end_game, args=(reason,), daemon=True).start()
+        return {"ok": True, "out": f"Game «{name}» ended for everyone."}
+
+    def _sysop_gamenotice(self, cmd):
+        text = str(cmd.get("text") or "").strip()[:300]
+        if not text:
+            return {"ok": False, "out": "Empty message."}
+        self.broadcast_notice(text)
+        return {"ok": True, "out": "Message shown to every player in the game."}
+
+    def _sysop_status(self, cmd):
+        with self.lock:
+            info = self._node_public()
+            info["players_here"] = len(self.local)
+            info["host"] = self.leader["nick"] if self.leader else None
+            info["address"] = f"{lan_ip()}:{self.p2p_port}"
+        if self.updater:
+            info["update_info"] = self.updater.info()
+        return {"ok": True, "data": info}
+
+    def _sysop_policy(self, cmd):
+        changed = []
+        for key in ("allow_create", "allow_join"):
+            if isinstance(cmd.get(key), bool):
+                self.policy[key] = cmd[key]
+                changed.append(f"{key}={'yes' if cmd[key] else 'no'}")
+        save_policy(self.policy)
+        if changed:
+            self._notify("El sysadmin ha cambiado lo que se puede hacer en este equipo.", 10)
+        return {"ok": True, "out": f"{self.nick}: " + (", ".join(changed) or "no changes"), "data": dict(self.policy)}
+
+    def _sysop_leave(self, cmd):
+        with self.lock:
+            if self.config is None:
+                return {"ok": True, "out": f"{self.nick} isn't in any game."}
+            name = self.config["name"]
+            reason = str(cmd.get("reason") or "").strip()[:200] or "El sysadmin te ha sacado de la partida."
+            for pid in self.local:
+                self.kicked_local[pid] = reason
+        threading.Thread(target=self.leave_game, daemon=True).start()
+        self._notify(reason, 15)
+        return {"ok": True, "out": f"{self.nick} has left «{name}» (if it was the host, another computer carries on)."}
+
+    def _sysop_notice(self, cmd):
+        text = str(cmd.get("text") or "").strip()[:300]
+        if not text:
+            return {"ok": False, "out": "Empty message."}
+        self._notify("📢 " + text, 15)
+        return {"ok": True, "out": f"Message shown on {self.nick}."}
+
+    def _sysop_update(self, cmd):
+        upd = self.updater
+        if upd is None or not upd.managed():
+            return {"ok": False, "out": f"{self.nick} doesn't update itself (it's not an install.sh copy)."}
+        import updater as updmod
+        try:
+            staged = upd.staged()
+            if staged is None:
+                rel = upd.check(timeout=10)
+                if rel is None:
+                    return {"ok": True, "out": f"{self.nick} already has the latest version ({self.version})."}
+                upd.download(rel, timeout=30)
+                staged = upd.staged()
+        except (updmod.UpdateError, OSError, ValueError) as exc:
+            return {"ok": False, "out": f"{self.nick}: couldn't update ({exc})."}
+        if staged is None:
+            return {"ok": False, "out": f"{self.nick}: the download didn't check out."}
+        self._notify("El sysadmin está actualizando este equipo; se reinicia en un momento.", 15)
+        threading.Timer(2.0, self._request_restart).start()
+        return {"ok": True, "out": f"{self.nick}: installing {updmod.fmt(staged['version'])} and restarting."}
+
+    def _request_restart(self):
+        self.restart_requested = True
+
+    def broadcast_notice(self, text):
+        """Aviso en la pantalla de todos los jugadores de la partida (solo el anfitrión)."""
+        text = "📢 " + text[:300]
+        with self.lock:
+            followers = list(self.followers.values())
+        for c in followers:
+            c.send({"t": "notice", "text": text})
+        self._notify(text, 15)
+
+    def end_game(self, reason):
+        """Termina la partida para todos (solo el anfitrión): nadie toma el relevo."""
+        with self.lock:
+            if self.role != "leader":
+                return
+            followers = list(self.followers.values())
+            self.followers.clear()            # así leave_game no le pasa la partida a nadie
+            for pid in self.local:
+                self.kicked_local[pid] = reason
+        for c in followers:
+            c.send({"t": "gameover", "reason": reason})
+        time.sleep(0.3)
+        for c in followers:
+            c.close()
+        self.leave_game()
+        self._notify(reason, 15)
+        log("Partida terminada por el administrador.")
 
     # ════════════════════ Administración (desde este equipo) ════════════════════
     def admin_login(self, password):
@@ -1382,10 +1648,11 @@ class Node:
                 game_info = {"gid": self.config["gid"], "name": self.config["name"],
                              "host": self.leader["nick"] if self.leader else "?",
                              "machines": len(self.members), "leader": self.role == "leader"}
-            notice = self.notice if time.monotonic() - self.notice_at < 6 else ""
+            notice = self.notice if time.monotonic() - self.notice_at < self.notice_for else ""
             return {"nick": self.nick, "role": self.role, "game": game_info, "games": self.games(),
                     "admin": self.admin_x is not None, "notice": notice,
                     "address": f"{lan_ip()}:{self.p2p_port}", "version": self.version,
+                    "policy": dict(self.policy),
                     "update": self.updater.info() if self.updater else None}
 
     def _ui_enter(self, data):
@@ -1427,7 +1694,7 @@ class Node:
             view = self.views.get(pid)
             age = time.monotonic() - self.view_time.get(pid, 0)
             host = self.leader["nick"] if self.leader else ""
-            notice = self.notice if time.monotonic() - self.notice_at < 6 else ""
+            notice = self.notice if time.monotonic() - self.notice_at < self.notice_for else ""
         if role == "idle":
             return {"error": "no_game"}
         msg = {"t": "in", "pid": pid, "tx": data.get("tx"), "ty": data.get("ty"),
@@ -1453,6 +1720,33 @@ class Node:
         out["notice"] = notice
         out["id"] = pid
         return out
+
+
+def _policy_file():
+    return os.path.join(os.environ.get("MAGGAR_DATA_DIR") or ".", "policy.json")
+
+
+def load_policy():
+    policy = {"allow_create": True, "allow_join": True}
+    try:
+        with open(_policy_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        for key in policy:
+            if isinstance(data.get(key), bool):
+                policy[key] = data[key]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return policy
+
+
+def save_policy(policy):
+    path = _policy_file()
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(policy, fh, indent=2)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        log("No se pudo guardar policy.json:", e)
 
 
 def parse_addr(text):

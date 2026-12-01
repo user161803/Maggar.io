@@ -45,7 +45,8 @@ mkdir -p "$DATA_HOME/maggar" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR"
 rm -rf "$PREFIX.new"
 mkdir -p "$PREFIX.new/web"
 cp "$SRC_DIR/maggar/maggar.py" "$SRC_DIR/maggar/node.py" "$SRC_DIR/maggar/adminkey.py" \
-   "$SRC_DIR/maggar/updater.py" "$PREFIX.new/"
+   "$SRC_DIR/maggar/updater.py" "$SRC_DIR/maggar/sysadmin.py" "$SRC_DIR/maggar/tui.py" \
+   "$SRC_DIR/maggar/sysadmin_keys.txt" "$PREFIX.new/"
 cp "$CORE" "$PREFIX.new/server.py"
 cp "$SRC_DIR/maggar/web/index.html" "$SRC_DIR/maggar/web/script.js" "$SRC_DIR/maggar/web/styles.css" \
    "$SRC_DIR/maggar/web/icon.svg" "$PREFIX.new/web/"

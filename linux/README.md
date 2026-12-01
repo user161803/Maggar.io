@@ -57,15 +57,59 @@ Comandos nuevos de esta versión:
 
 | Comando | Qué hace |
 |---|---|
-| `peers` | Equipos de la partida y cuál es el anfitrión |
+| `peers` | Equipos de la partida, cuál es el anfitrión y qué versión tiene cada uno |
 | `adminpass <nueva>` | Cambia la clave de administración para todos |
+| `notice <texto>` | Muestra un aviso en la pantalla de todos los jugadores |
+| `rules` / `rule <nombre> <valor>` | Ve y cambia las reglas del juego en plena partida (también en la versión web) |
 
 Quien crea la partida empieza con los comandos ya desbloqueados. Si abres `maggar` desde una terminal, también puedes escribir los comandos ahí: primero `login` y después lo que quieras.
+
+## Sysadmin de toda la red
+
+`maggar --admin` abre, en la terminal, un menú para administrar **todas las partidas y todos los equipos de la red local** a la vez. Se maneja con el teclado: ↑/↓ para moverse, Intro para elegir y Esc para volver. Sirve también entrando por SSH en cualquier equipo con la app.
+
+```text
+Red local
+  ▸ Partidas (2)                 → jugadores, pausa, reglas, bots, comida, virus, avisos,
+    Equipos (14)                   claves, bloqueos, consola y terminar la partida
+    Acciones en toda la red      → pausar o reanudar todo, aviso a todos, una regla en todas,
+    Buscar equipos en una IP…      terminar todas, impedir crear partidas, actualizar todos
+    Clave de sysadmin cargada
+    Salir
+```
+
+| Qué | Dónde |
+|---|---|
+| **Jugadores** de cualquier partida | Dar, quitar o fijar masa, matar, dividir, congelar, modo dios, velocidad, teletransportar, renombrar, color, expulsar, vetar nombre, bloquear IP |
+| **Reglas en caliente** | Tamaño del mapa, velocidad, masa inicial, cuánto más grande hay que ser para comer, máximo de células, masas mínimas para dividirse y soltar masa, masa máxima, pérdida de masa, velocidad de la masa soltada y masa de los virus. Se mantienen aunque cambie el anfitrión |
+| **Equipos** | Estado (versión, partida, papel, actualizaciones), impedir que cree partidas o que se una a ellas (se guarda en el equipo), sacarlo de su partida, aviso en su pantalla, forzar que se actualice |
+| **Toda la red** | Pausar y reanudar todas las partidas, aviso a todos, cambiar una regla o los bots en todas, terminar todas, impedir o permitir crear partidas en todos los equipos, actualizar todos |
+
+### La clave de sysadmin de fábrica
+
+Para mandar en todo, el menú firma cada petición con la **clave de sysadmin**. El código lleva su parte **pública**, en `linux/maggar/sysadmin_keys.txt`, así que todos los equipos con la app la reconocen sin configurar nada. La parte privada solo existe en el equipo del sysadmin, cifrada con su contraseña.
+
+Para crearla, una sola vez:
+
+```bash
+maggar --admin-keygen      # pide una contraseña y guarda la clave en ~/.config/maggar/sysadmin.key
+```
+
+Copia la línea que muestra (la clave pública) a `linux/maggar/sysadmin_keys.txt` y publica una versión (`./linux/release.sh …`); las actualizaciones automáticas la llevan a todos los equipos. Para quitar una clave, borra su línea y publica otra versión.
+
+- `maggar --admin-pubkey` vuelve a mostrar la línea.
+- `maggar --admin-passwd` cambia la contraseña.
+- **Haz una copia de seguridad de `sysadmin.key`:** sin ella no hay forma de recuperar la clave.
+
+Sin la clave de sysadmin, el menú sigue sirviendo para las partidas: pide la clave de admin de cada una al entrar en ella. Para controlar equipos y para las acciones en toda la red, la clave de sysadmin es obligatoria.
+
+**Por qué en el código va solo la parte pública:** el repositorio es público. Si llevara la clave secreta, aunque fuera cifrada, cualquiera podría sacarla, porque el código que la descifra también estaría ahí. Con la clave pública, ver el código no permite firmar nada.
 
 ### Cómo se protege
 
 - **La clave de administración no viaja por la red.** De ella se saca una clave privada que solo existe en tu equipo. Los demás guardan solo la clave pública, que no sirve para mandar comandos. Cada comando va firmado (Schnorr sobre el grupo MODP de 2048 bits del RFC 3526) y lleva un reto de un solo uso, así que tampoco se puede capturar y repetir.
 - **La clave para entrar** se comprueba con un reto y un HMAC. Así no se manda tal cual y no se le entrega a un equipo que se haga pasar por el anfitrión. Tras 5 intentos fallidos, esa IP tiene que esperar 30 segundos.
+- **El sysadmin** firma cada petición con su clave privada sobre un reto de un solo uso que da el equipo de destino, así que una petición capturada no se puede repetir ni mandar a otro equipo. Si una IP manda 5 firmas que no valen seguidas, tiene que esperar 30 segundos. Cada equipo apunta en su registro lo que le pide el sysadmin.
 - **Límites:** el tráfico entre equipos no va cifrado y cualquier equipo de la partida puede llegar a ser anfitrión, así que alguien que modifique el programa podría hacer trampas. Es un juego para jugar entre conocidos en casa o en clase, no para una red en la que no confíes. Usa una clave de administración que no uses en otros sitios.
 
 ## Cómo funciona el P2P
@@ -122,6 +166,8 @@ maggar --name "Portátil de Ana"   # nombre de este equipo en la red
 maggar --no-window --stay         # sin ventana (abre tú la dirección que muestra)
 maggar --train 60 --workers 4     # entrenar la IA 60 minutos con 4 núcleos
 maggar --update                   # instalar ya la última versión
+maggar --admin                    # menú de sysadmin de toda la red
+maggar --admin --peer 10.0.0.5    # … buscando también en esa dirección
 ```
 
 Si el cortafuegos de Ubuntu (`ufw`) está activado, algo que no viene así de serie, hay que abrir los puertos 47777 a 47796 en UDP y TCP para que los demás te encuentren.

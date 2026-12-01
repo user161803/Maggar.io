@@ -197,6 +197,7 @@ async function netLoop() {
 
 function applyState(s) {
   state = s;
+  if (s.world) worldSize = s.world;   // el administrador puede cambiar el tamaño del mapa
   updatePause(s.paused);
   massEl.textContent = s.mass;
   pingEl.textContent = Math.round(ping) + ' ms';

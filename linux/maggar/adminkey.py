@@ -15,6 +15,8 @@ y G = 4 genera el subgrupo de orden Q.
 """
 import hashlib
 import hmac
+import json
+import os
 import secrets
 
 P = int(
@@ -82,3 +84,83 @@ def join_key(password, salt):
 
 def join_proof(key, nonce):
     return hmac.new(key, nonce.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+# ───── Clave de sysadmin (de fábrica) ─────
+# El código lleva solo las claves PÚBLICAS de sysadmin (sysadmin_keys.txt), así que todos los
+# equipos las reconocen sin configurar nada. La clave privada la genera el sysadmin con
+# «maggar --admin-keygen» y se guarda en su equipo cifrada con su contraseña:
+# PBKDF2-HMAC-SHA256 → flujo HMAC-SHA256 en modo contador + HMAC para detectar cambios.
+SYS_KDF_ROUNDS = 600_000
+KEY_FORMAT = "maggar-sysadmin-key-1"
+KEYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sysadmin_keys.txt")
+
+
+def fingerprint(public_hex):
+    h = hashlib.sha256(public_hex.encode("ascii")).hexdigest()[:16]
+    return "-".join(h[i:i + 4] for i in range(0, 16, 4))
+
+
+def _keystream(key, n):
+    out = bytearray()
+    counter = 0
+    while len(out) < n:
+        out += hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha256).digest()
+        counter += 1
+    return bytes(out[:n])
+
+
+def _kdf(password, salt, rounds):
+    k = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, rounds, dklen=64)
+    return k[:32], k[32:]
+
+
+def seal_private(x, password):
+    salt = secrets.token_bytes(16)
+    enc, mac_key = _kdf(password, salt, SYS_KDF_ROUNDS)
+    ct = bytes(a ^ b for a, b in zip(x.to_bytes(256, "big"), _keystream(enc, 256)))
+    mac = hmac.new(mac_key, b"maggar-sysadmin-key|" + salt + ct, hashlib.sha256).hexdigest()
+    return {"format": KEY_FORMAT, "rounds": SYS_KDF_ROUNDS, "salt": salt.hex(), "ct": ct.hex(),
+            "mac": mac, "pub": public_key(x)}
+
+
+def unseal_private(data, password):
+    """Descifra la clave privada. Lanza ValueError si la contraseña no es la buena."""
+    if not isinstance(data, dict) or data.get("format") != KEY_FORMAT:
+        raise ValueError("Ese archivo no es una clave de sysadmin de Maggar.io.")
+    salt, ct = bytes.fromhex(data["salt"]), bytes.fromhex(data["ct"])
+    enc, mac_key = _kdf(password, salt, int(data["rounds"]))
+    mac = hmac.new(mac_key, b"maggar-sysadmin-key|" + salt + ct, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(mac, data["mac"]):
+        raise ValueError("Contraseña de sysadmin incorrecta.")
+    x = int.from_bytes(bytes(a ^ b for a, b in zip(ct, _keystream(enc, len(ct)))), "big")
+    if public_key(x) != data["pub"]:
+        raise ValueError("La clave de sysadmin está dañada.")
+    return x
+
+
+def new_private_key():
+    return secrets.randbelow(Q - 1) + 1
+
+
+def load_factory_keys():
+    """Claves públicas de sysadmin en las que confía este equipo."""
+    paths = [KEYS_FILE]
+    if os.environ.get("MAGGAR_SYSADMIN_KEYS"):
+        paths.append(os.environ["MAGGAR_SYSADMIN_KEYS"])
+    keys = []
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    word = line.split("#", 1)[0].strip()
+                    if word and all(c in "0123456789abcdef" for c in word) and len(word) > 64:
+                        keys.append(word)
+        except OSError:
+            pass
+    return keys
+
+
+def sys_message(peer, nonce, cmd):
+    body = json.dumps(cmd, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"maggar-sys|{peer}|{nonce}|{body}"

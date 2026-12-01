@@ -11,6 +11,7 @@ Hay dos formas de jugar. Las dos comparten la misma lógica de juego, los mismos
 | **Qué necesitan los jugadores** | Solo un navegador (vale cualquier sistema, también móviles) | Linux con Python 3.8+ y un navegador |
 | **Instalación** | Ninguna | `./linux/install.sh`, sin sudo |
 | **Administración** | En la terminal del servidor | Desde cualquier equipo con la clave de administración (<kbd>F2</kbd>) |
+| **Sysadmin de toda la red** | — | Menú en la terminal (`maggar --admin`) para todas las partidas y equipos |
 | **Actualizaciones** | `git pull` en el equipo del servidor | Automáticas, desde las *releases* de GitHub |
 
 Requisitos comunes: Python 3.8 o posterior y todos los jugadores en la misma red local.
@@ -76,6 +77,8 @@ ipban luis               bloquear la IP de un jugador
 trust 192.168.1.20       esa IP entra sin clave
 password nueva           cambiar la clave de acceso
 bots 4 neural            cambiar el número de bots
+rules                    reglas del juego que se pueden cambiar en plena partida
+rule speed 800           cambiar una (velocidad, tamaño del mapa, masa inicial…)
 ```
 
 `<jugador>` puede ser un nombre (vale el principio), un id de `list` o un grupo: `all`, `bots` o `humans`.
@@ -128,6 +131,16 @@ adminpass nueva          cambiar la clave de administración para todos
 ```
 
 La clave de administración nunca viaja por la red: cada comando va firmado con una clave que se deriva de ella y no se puede capturar y repetir. El tráfico del juego, en cambio, no va cifrado: es para jugar entre conocidos.
+
+### Sysadmin de toda la red
+
+`maggar --admin` abre en la terminal un menú para administrar **todas las partidas y todos los equipos** de la red local:
+
+- jugadores, reglas en caliente, bots, avisos, claves y bloqueos de cualquier partida;
+- impedir que un equipo cree partidas o se una a ellas, sacarlo de su partida o forzar que se actualice;
+- acciones en toda la red, como pausar todo, avisar a todos o cambiar una regla en todas las partidas.
+
+Para mandar en todo se usa la **clave de sysadmin de fábrica**. Se crea una vez con `maggar --admin-keygen`; su parte pública va en `linux/maggar/sysadmin_keys.txt` y llega a todos los equipos con las actualizaciones. Los detalles están en [linux/README.md](linux/README.md#sysadmin-de-toda-la-red).
 
 ### Actualizaciones automáticas
 
