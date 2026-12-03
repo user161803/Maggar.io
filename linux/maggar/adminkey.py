@@ -18,6 +18,7 @@ import hmac
 import json
 import os
 import secrets
+import time
 
 P = int(
     "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD"
@@ -145,7 +146,9 @@ def new_private_key():
 
 def load_factory_keys():
     """Claves públicas de sysadmin en las que confía este equipo."""
-    paths = [KEYS_FILE]
+    # MAGGAR_SYSADMIN_KEYS_FILE sustituye al archivo del código (para las pruebas);
+    # MAGGAR_SYSADMIN_KEYS añade otro.
+    paths = [os.environ.get("MAGGAR_SYSADMIN_KEYS_FILE") or KEYS_FILE]
     if os.environ.get("MAGGAR_SYSADMIN_KEYS"):
         paths.append(os.environ["MAGGAR_SYSADMIN_KEYS"])
     keys = []
@@ -164,3 +167,84 @@ def load_factory_keys():
 def sys_message(peer, nonce, cmd):
     body = json.dumps(cmd, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return f"maggar-sys|{peer}|{nonce}|{body}"
+
+
+# ───── Claves añadidas por la red ─────
+# Además de las de fábrica, un equipo acepta claves de sysadmin que le lleguen por la red
+# firmadas por otra clave que ya acepta («keys add» en la consola). También se pueden retirar
+# («keys remove»). Cada registro lleva su firma, así que pueden pasar de equipo en equipo
+# (al jugar juntos) sin que nadie sin una clave válida pueda colar la suya.
+def trust_message(kind, pub, date, seq):
+    return f"maggar-trust|{kind}|{pub}|{date}|{seq}"
+
+
+def next_seq(records):
+    """Número de orden para un registro nuevo: uno más que el mayor que se conoce."""
+    return max((int(r.get("seq", 0)) for r in records if isinstance(r, dict)), default=0) + 1
+
+
+def make_trust_record(kind, pub, signer_x, note="", seq=1):
+    """kind: «add» o «revoke». Firmado con la clave privada signer_x. seq ordena los registros:
+    todos los equipos los aplican en ese orden, así que llegan al mismo resultado."""
+    date = time.strftime("%Y-%m-%d %H:%M:%S")
+    e, s = sign(signer_x, trust_message(kind, pub, date, int(seq)))
+    return {"kind": kind, "pub": pub, "date": date, "seq": int(seq), "by": public_key(signer_x),
+            "e": e, "s": s, "note": str(note)[:60]}
+
+
+def _record_ok(r, trusted):
+    try:
+        seq = int(r.get("seq", 0))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return (isinstance(r, dict) and r.get("kind") in ("add", "revoke") and isinstance(r.get("pub"), str)
+            and r.get("by") in trusted
+            and verify(r["by"], trust_message(r["kind"], r["pub"], str(r.get("date")), seq), r.get("e"), r.get("s")))
+
+
+def compute_trusted(factory, records):
+    """Claves aceptadas a partir de las de fábrica y los registros recibidos.
+
+    Los registros se repasan en el mismo orden en todos los equipos (por número de orden, fecha y
+    firma), como si
+    llegaran de uno en uno: cada uno vale si lo firma una clave aceptada en ese momento.
+      - «add» añade la clave (y sigue valiendo aunque después se retire la que la añadió);
+      - «revoke» la retira para siempre, salvo si la red se quedaría sin ninguna clave.
+    Devuelve (claves aceptadas, registros válidos)."""
+    records = [r for r in records if isinstance(r, dict) and isinstance(r.get("pub"), str)
+               and r.get("kind") in ("add", "revoke")]
+    trusted, revoked, valid = list(factory), set(), []
+    def order(r):
+        try:
+            return (int(r.get("seq", 0)), str(r.get("date")), str(r.get("e")))
+        except (TypeError, ValueError):
+            return (0, "", "")
+    pending = sorted(records, key=order)
+    progress = True
+    while progress:                 # los que aún no se pueden comprobar se reintentan tras cada cambio
+        progress = False
+        for r in list(pending):
+            if not _record_ok(r, trusted):
+                continue
+            pending.remove(r)
+            if r["kind"] == "add":
+                if r["pub"] not in trusted and r["pub"] not in revoked:
+                    trusted.append(r["pub"])
+                    valid.append(r)
+                    progress = True
+            elif r["pub"] not in revoked and any(k != r["pub"] for k in trusted):
+                revoked.add(r["pub"])
+                trusted = [k for k in trusted if k != r["pub"]]
+                valid.append(r)
+                progress = True
+    return trusted, valid
+
+
+def parse_public_key(text):
+    """Acepta la línea que muestra --admin-keygen (con o sin comentario) o un archivo .key."""
+    word = text.split("#", 1)[0].strip().lower()
+    if all(c in "0123456789abcdef" for c in word) and len(word) > 64:
+        y = int(word, 16)
+        if 1 < y < P - 1 and pow(y, Q, P) == 1:
+            return format(y, "x")
+    raise ValueError("Eso no es una clave pública de sysadmin (la línea larga que muestra --admin-keygen).")

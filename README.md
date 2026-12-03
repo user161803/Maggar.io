@@ -148,13 +148,13 @@ split <p> <n1> <n2> <jugadores|@equipos>
 node <equipo|all> <acción>    status, nocreate/create, nojoin/join, leave, notice, update
 ```
 
-Para mandar en todo se usa la **clave de sysadmin de fábrica**. Se crea una vez con `maggar --admin-keygen`; su parte pública va en `linux/maggar/sysadmin_keys.txt` y llega a todos los equipos con las actualizaciones. Los detalles están en [linux/README.md](linux/README.md#sysadmin-de-toda-la-red).
+Para mandar en todo se usa una **clave de sysadmin**, que se crea con `maggar --admin-keygen`. La primera va en el código (`linux/maggar/sysadmin_keys.txt`) y llega con las actualizaciones. Las siguientes se reparten por la red, sin publicar nada: con `keys add <clave pública>` desde una clave que ya valga. Los detalles están en [linux/README.md](linux/README.md#sysadmin-de-toda-la-red).
 
 ### Actualizaciones automáticas
 
 La app se actualiza sola desde las [releases de GitHub](https://github.com/user161803/Maggar.io/releases): al abrirse, o con el botón **Reiniciar y actualizar** si la versión nueva llega mientras juegas. Antes de instalar se comprueba la suma SHA-256 y se guarda la versión anterior; `maggar --rollback` vuelve a ella y `maggar --auto-update off` desactiva las actualizaciones.
 
-Para publicar una versión nueva, ve a la pestaña **Actions** de GitHub, elige **Publicar versión** y pulsa **Run workflow**; publica la versión que diga `VERSION` en `linux/maggar/maggar.py`. Desde una copia del repositorio también vale `./linux/release.sh 1.2.0`. En los dos casos, GitHub Actions pasa las pruebas, crea el paquete y lo publica.
+Para publicar una versión nueva basta con subir el número de `VERSION` en `linux/maggar/maggar.py` en `main`: GitHub Actions pasa las pruebas, crea el paquete y lo publica solo. También se puede lanzar a mano desde la pestaña **Actions** (**Publicar versión** → **Run workflow**) o con `./linux/release.sh 1.2.0`.
 
 ### Más opciones
 

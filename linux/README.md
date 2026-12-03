@@ -154,17 +154,42 @@ sysadmin> split "Todos juntos" "partida de leo1" "partida de leo2" Ana Luis @aul
 
 Las reglas que se pueden cambiar en plena partida son `world`, `speed`, `start_mass`, `eat_ratio`, `max_cells`, `min_split`, `min_eject`, `max_cell_mass`, `decay`, `eject_speed` y `virus_mass`. `rules` muestra sus valores y márgenes, y se mantienen aunque cambie el anfitrión.
 
-### La clave de sysadmin de fábrica
+### Las claves de sysadmin
 
-Para mandar en todo, la consola firma cada petición con la **clave de sysadmin**. El código lleva su parte **pública**, en `linux/maggar/sysadmin_keys.txt`, así que todos los equipos con la app la reconocen sin configurar nada. La parte privada solo existe en el equipo del sysadmin, cifrada con su contraseña.
+Para mandar en todo, la consola firma cada petición con una **clave de sysadmin**. Un equipo acepta dos tipos de claves:
 
-Para crearla, una sola vez:
+- **Las de fábrica.** Su parte **pública** va en el código (`linux/maggar/sysadmin_keys.txt`), así que la reconocen todos los equipos con la app, sin configurar nada.
+- **Las añadidas por la red** con `keys add`, firmadas con una clave que ya valga.
+
+La parte privada de cada clave solo existe en el PC de su sysadmin, cifrada con su contraseña.
+
+Para crear una clave:
 
 ```bash
 maggar --admin-keygen      # pide una contraseña y guarda la clave en ~/.config/maggar/sysadmin.key
 ```
 
-Copia la línea que muestra (la clave pública) a `linux/maggar/sysadmin_keys.txt` y publica una versión (`./linux/release.sh …`); las actualizaciones automáticas la llevan a todos los equipos. Para quitar una clave, borra su línea y publica otra versión.
+Muestra una línea larga, que es la clave pública. Para que la acepten todos los equipos, **sin publicar ninguna versión**, abre `maggar --admin` en un PC con una clave que ya valga y escribe:
+
+```text
+sysadmin> unlock
+sysadmin> keys add <la línea larga>
+Clave a073-96f4-1cfa-52d0 enviada a los equipos:
+  aula-01: now accepts a073-96f4-1cfa-52d0
+  aula-02: now accepts a073-96f4-1cfa-52d0
+```
+
+| Comando | Qué hace |
+|---|---|
+| `keys` | Qué claves acepta cada equipo y cuáles no |
+| `keys add <clave pública>` | Envía una clave nueva a todos los equipos, firmada con la tuya; la aceptan al momento y la guardan |
+| `keys remove <huella>` | Retira una clave en todos los equipos (perdida o robada). Solo esa: las que se añadieron con ella siguen valiendo |
+| `keys sync` | Pasa a todos los equipos las claves añadidas o retiradas que les falten |
+
+- **Equipos que estaban apagados** o que se instalan más tarde: reciben las claves añadidas y las retiradas en cuanto juegan con cualquier equipo que ya las tenga. Cada equipo comprueba la firma antes de aceptarlas.
+- **Una clave retirada** no puede volver a añadirse ni firmar nada más.
+- **Nunca te quedas sin claves:** no se puede retirar la última que acepta la red.
+- **La primera clave** no tiene ninguna anterior que la firme, así que va en el código y llega con una versión publicada.
 
 - `maggar --admin-pubkey` vuelve a mostrar la línea.
 - `maggar --admin-passwd` cambia la contraseña.
@@ -227,7 +252,7 @@ Todo esto lo comprueba `linux/tests/test_upgrade.py`, que instala la 1.0.0 sacad
 
 ### Publicar una versión
 
-Se publica la versión que diga `VERSION` en `linux/maggar/maggar.py`. Hay dos formas de hacerlo.
+Se publica la versión que diga `VERSION` en `linux/maggar/maggar.py`, **sola, en cuanto ese número cambia en `main`**: GitHub Actions pasa las pruebas, crea el paquete y lo publica, y los equipos se actualizan al abrir el juego. También se puede lanzar a mano, de dos formas.
 
 **Desde la web de GitHub, sin git ni terminal:**
 

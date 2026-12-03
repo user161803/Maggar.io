@@ -333,7 +333,11 @@ class Node:
         self.notice_for = 6.0
         self.started = time.time()
         self.policy = load_policy()       # lo que el sysadmin permite hacer a este equipo
-        self.factory_keys = adminkey.load_factory_keys()
+        self.factory_base = adminkey.load_factory_keys()       # las del código
+        self.trust_all = load_trust()                           # registros recibidos (válidos o pendientes)
+        self.trust_records = []                                 # los válidos (los que se reenvían)
+        self.factory_keys = list(self.factory_base)             # todas las que acepta ahora
+        self._recompute_trust()
         self.sys_fails = {}               # ip → [fallos seguidos, bloqueado hasta]
         self.merge_tickets = {}           # (anfitrión) permiso de un solo uso para recibir otra partida
         self.stopping = False
@@ -654,7 +658,8 @@ class Node:
             with self.lock:
                 pids = list(self.local)
             sock.sendall(encode({"t": "hello", "v": PROTO, "gid": gid, "peer": self.peer, "nick": self.nick,
-                                 "port": self.p2p_port, "resume": resume, "pids": pids, "app": self.version}))
+                                 "port": self.p2p_port, "resume": resume, "pids": pids, "app": self.version,
+                                 "trust": self.trust_records}))
             msg = read_frame(sock)
             if msg.get("t") == "redirect" and hops < 3:
                 sock.close()
@@ -699,6 +704,8 @@ class Node:
             if not m.get("ip"):
                 m["ip"] = leader_ip
         self.last_snap = msg["state"]
+        if msg.get("trust"):
+            threading.Thread(target=self.merge_trust, args=(msg["trust"],), daemon=True).start()
         pw = msg["state"].get("password")
         self.join_password = pw or ""
         if old_pub is not None and old_pub != self.config["admin_pub"] and self.admin_x is not None:
@@ -972,6 +979,8 @@ class Node:
                 return
             if hello.get("t") != "hello":
                 raise ValueError("saludo no válido")
+            if hello.get("trust"):
+                self.merge_trust(hello["trust"])
             reply = self._check_hello(hello, ip)
             sock.sendall(encode(reply))
             if reply["t"] != "challenge":
@@ -1080,7 +1089,7 @@ class Node:
     def _snap_msg(self, kind, state):
         members = [{k: v for k, v in m.items() if k != "pending_until"} for m in self.members]
         return {"t": kind, "epoch": self.epoch, "config": self.config, "members": members,
-                "state": state, "leader": self._leader_public()}
+                "state": state, "leader": self._leader_public(), "trust": self.trust_records}
 
     def _on_follower_msg(self, conn, msg):
         t = msg.get("t")
@@ -1315,7 +1324,7 @@ class Node:
     # con la clave de administración de esa partida.
     FACTORY_ONLY = ("mergeprep", "mergeinto", "splitgame")     # tocan varias partidas o equipos
     GAME_OPS = ("admin", "gamestate", "endgame", "gamenotice") + FACTORY_ONLY
-    NODE_OPS = ("status", "policy", "leave", "notice", "update")
+    NODE_OPS = ("status", "policy", "leave", "notice", "update", "trust")
 
     def _node_public(self):
         """Lo que cualquiera ve de este equipo en la red (llamar con self.lock cogido)."""
@@ -1442,10 +1451,50 @@ class Node:
         self.broadcast_notice(text)
         return {"ok": True, "out": "Message shown to every player in the game."}
 
+    def _sysop_trust(self, cmd):
+        before = set(self.factory_keys)
+        self.merge_trust(cmd.get("records") or [])
+        added = [adminkey.fingerprint(k) for k in self.factory_keys if k not in before]
+        gone = [adminkey.fingerprint(k) for k in before if k not in self.factory_keys]
+        parts = []
+        if added:
+            parts.append("now accepts " + ", ".join(added))
+        if gone:
+            parts.append("no longer accepts " + ", ".join(gone))
+        return {"ok": True, "out": f"{self.nick}: " + ("; ".join(parts) or "no changes"),
+                "data": {"keys": [adminkey.fingerprint(k) for k in self.factory_keys]}}
+
+    # ───── Claves de sysadmin que llegan por la red ─────
+    def _recompute_trust(self):
+        trusted, valid = adminkey.compute_trusted(self.factory_base, self.trust_all)
+        self.factory_keys = trusted
+        self.trust_records = valid
+
+    def merge_trust(self, records):
+        """Añade registros de claves firmados (de la consola o de otro equipo). Comprueba cada firma."""
+        if not isinstance(records, list):
+            return
+        with self.lock:
+            seen = {r.get("e") for r in self.trust_all}
+            fresh = [r for r in records[:200] if isinstance(r, dict) and r.get("e") and r.get("e") not in seen]
+            if not fresh:
+                return
+            before = set(self.factory_keys)
+            # Se guardan también los que aún no se pueden comprobar (llegó antes la clave que la
+            # que la firma): se vuelven a mirar cada vez que llega un registro nuevo.
+            self.trust_all = (self.trust_all + fresh)[-200:]
+            self._recompute_trust()
+            changed = set(self.factory_keys) != before
+            save_trust(self.trust_all)
+        if changed:
+            log("Claves de sysadmin aceptadas ahora: " + ", ".join(adminkey.fingerprint(k) for k in self.factory_keys))
+
     def _sysop_status(self, cmd):
         with self.lock:
             info = self._node_public()
             info["players_here"] = len(self.local)
+            info["trusted"] = list(self.factory_keys)
+            info["trust"] = list(self.trust_records)
             info["host"] = self.leader["nick"] if self.leader else None
             info["address"] = f"{lan_ip()}:{self.p2p_port}"
         if self.updater:
@@ -2026,6 +2075,29 @@ def version_at_least(text, minimum):
         return tuple(int(x) for x in str(text).split(".")[:3]) >= minimum
     except ValueError:
         return False          # «?»: un equipo 1.0.0, que no decía su versión
+
+
+def _trust_file():
+    return os.path.join(os.environ.get("MAGGAR_DATA_DIR") or ".", "sysadmin_trust.json")
+
+
+def load_trust():
+    try:
+        with open(_trust_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return [r for r in data.get("records", []) if isinstance(r, dict)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def save_trust(records):
+    path = _trust_file()
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump({"records": records}, fh, indent=2)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        log("No se pudo guardar sysadmin_trust.json:", e)
 
 
 def _policy_file():

@@ -22,7 +22,7 @@ import threading
 import time
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.1.2"
+VERSION = "1.2.0"
 
 
 def data_dir(override=None):
@@ -292,11 +292,13 @@ def admin_keys(args):
         return
     data = sysadmin.load_key_file(path)
     print(f"\nHuella: {adminkey.fingerprint(data['pub'])}")
-    print("Para que todos los equipos acepten esta clave, añade esta línea a linux/maggar/sysadmin_keys.txt")
-    print("y publica una versión (las actualizaciones automáticas la llevan a todos):\n")
+    print("Esta es la clave pública (se puede compartir; la contraseña, nunca):\n")
     print(f"{data['pub']}  # sysadmin, {time.strftime('%Y-%m-%d')}, {adminkey.fingerprint(data['pub'])}")
-    print("\nOjo: esa línea solo la necesitan los equipos (en el código). La clave privada se queda en")
-    print(f"{path}; para usar la consola de sysadmin desde otro PC, copia ese archivo allí.")
+    print("\nPara que la acepten ya todos los equipos de la red, sin publicar ninguna versión: abre")
+    print("«maggar --admin» en un PC con una clave que ya valga, escribe «unlock» y después:")
+    print("    keys add <esa línea>")
+    print(f"\nLa clave privada se queda en {path}; para usar la consola de sysadmin desde otro PC,")
+    print("copia ese archivo allí.")
 
 
 def run_admin(args):
@@ -362,7 +364,7 @@ def main():
     parser.add_argument("--admin", action="store_true", help="consola de sysadmin de toda la red, en la terminal")
     parser.add_argument("--admin-keygen", action="store_true", help="crear la clave de sysadmin (una sola vez)")
     parser.add_argument("--admin-passwd", action="store_true", help="cambiar la contraseña de la clave de sysadmin")
-    parser.add_argument("--admin-pubkey", action="store_true", help="mostrar la clave pública para sysadmin_keys.txt")
+    parser.add_argument("--admin-pubkey", action="store_true", help="mostrar la clave pública (para «keys add» o sysadmin_keys.txt)")
     parser.add_argument("--admin-key", metavar="ARCHIVO", help="usar otra clave de sysadmin (por defecto ~/.config/maggar/sysadmin.key)")
     parser.add_argument("--version", action="version", version=f"maggar {VERSION}")
     args = parser.parse_args()

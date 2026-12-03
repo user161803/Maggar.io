@@ -26,6 +26,11 @@ Consola de sysadmin de la red (escribe los nombres con espacios entre comillas):
     unlock                        Desbloquear la clave de sysadmin (manda en todo)
     lock                          Volver a bloquearla
     login <partida>               Usar la clave de admin de una partida (solo esa partida)
+    keys                          Claves de sysadmin que acepta cada equipo
+    keys add <clave pública>      Enviar una clave nueva a todos los equipos, firmada con la tuya
+                                  (pega la línea que muestra «maggar --admin-keygen»)
+    keys remove <huella>          Retirar una clave en todos los equipos (perdida o robada)
+    keys sync                     Pasar a todos los equipos las claves añadidas que les falten
 
   Partidas
     use <partida>                 Elegir una partida: después escribe sus comandos tal cual
@@ -66,7 +71,7 @@ P2P (app de Linux):
   adminpass <new password>      Change the game's admin password for everyone
 """.rstrip("\n")
 
-SYS_COMMANDS = ("help", "games", "nodes", "find", "unlock", "lock", "login", "use", "game", "all", "end",
+SYS_COMMANDS = ("help", "games", "nodes", "find", "unlock", "lock", "login", "keys", "use", "game", "all", "end",
                 "merge", "split", "node", "quit", "exit")
 GAME_COMMANDS = tuple(sorted(set(game.COMMANDS) | {"peers", "notice", "adminpass"}))
 NODE_ACTIONS = ("status", "nocreate", "create", "nojoin", "join", "leave", "notice", "update")
@@ -433,6 +438,88 @@ class Console:
             return "Cancelado."
         res = self.net.game_request(g, {"op": "splitgame", "name1": name1, "name2": name2, "peers": sorted(peers2)})
         return res.get("out", "") if res.get("ok") else "Error: " + res.get("out", "sin respuesta")
+
+    def cmd_keys(self, args, line):
+        sub = args[0].lower() if args else ""
+        if sub == "":
+            return self.keys_table()
+        if sub not in ("add", "remove", "sync"):
+            raise ConsoleError("Uso: keys | keys add <clave pública> | keys remove <huella> | keys sync")
+        self.need_factory("Cambiar las claves de los equipos")
+        nodes = [n for n in self.net.node_list() if not n.get("old")]
+        if not nodes:
+            raise ConsoleError("No se ve ningún equipo en la red (prueba «find <ip>»).")
+        known, trusted = self.collect_trust(nodes)
+        if sub == "add":
+            text = line.split(None, 2)[2] if len(line.split(None, 2)) > 2 else ""
+            try:
+                pub = adminkey.parse_public_key(text)
+            except ValueError as e:
+                raise ConsoleError(str(e))
+            note = text.split("#", 1)[1].strip() if "#" in text else ""
+            records = known + [adminkey.make_trust_record("add", pub, self.net.factory_x, note,
+                                                          adminkey.next_seq(known))]
+            title = f"Clave {adminkey.fingerprint(pub)} enviada a los equipos:"
+        elif sub == "remove":
+            if len(args) < 2:
+                raise ConsoleError("Uso: keys remove <huella>   (las huellas salen en «keys»)")
+            fp = args[1].lower()
+            matches = [k for k in trusted if adminkey.fingerprint(k) == fp or adminkey.fingerprint(k).startswith(fp)]
+            if len(matches) != 1:
+                raise ConsoleError(f"No reconozco la huella «{args[1]}». Mira «keys».")
+            pub = matches[0]
+            if set(trusted) == {pub}:
+                raise ConsoleError("Es la única clave que aceptan los equipos: añade otra antes de retirarla.")
+            mine = pub == self.net.factory_pub
+            if not self.confirm(f"¿Retirar la clave {adminkey.fingerprint(pub)} en todos los equipos?"
+                                + (" Es la que estás usando: después no podrás mandar nada con ella." if mine else "")):
+                return "Cancelado."
+            records = known + [adminkey.make_trust_record("revoke", pub, self.net.factory_x,
+                                                          seq=adminkey.next_seq(known))]
+            title = f"Clave {adminkey.fingerprint(pub)} retirada en los equipos:"
+        else:
+            records = known
+            title = "Claves sincronizadas:"
+        out = [title]
+        for n in nodes:
+            try:
+                res = self.net.node_request(n, {"op": "trust", "records": records})
+                out.append("  " + (res.get("out") if res.get("ok") else f"Error: {res.get('out')}"))
+            except SysError as e:
+                out.append(f"  Error: {e}")
+        if sub != "sync":
+            out.append("Los equipos que ahora estén apagados la recibirán al jugar con cualquiera de estos.")
+        return "\n".join(out)
+
+    def collect_trust(self, nodes):
+        """Registros de claves y claves aceptadas que conocen los equipos (para no perder ninguno)."""
+        records, trusted = {}, set()
+        for n in nodes:
+            try:
+                res = self.net.node_request(n, {"op": "status"})
+            except SysError:
+                continue
+            if res.get("ok"):
+                for r in res["data"].get("trust", []):
+                    records[r.get("e")] = r
+                trusted |= set(res["data"].get("trusted", []))
+        return list(records.values()), sorted(trusted)
+
+    def keys_table(self):
+        self.net.refresh()
+        nodes = [n for n in self.net.node_list() if n.get("keys") is not None]
+        if not nodes:
+            return "No se ve ningún equipo que diga qué claves acepta."
+        mine = adminkey.fingerprint(self.net.factory_pub) if self.net.factory_pub else None
+        fps = sorted({fp for n in nodes for fp in n["keys"]})
+        rows = [f"{'HUELLA':<22} {'LA ACEPTAN':<12} EQUIPOS QUE NO"]
+        for fp in fps:
+            missing = [n["nick"] for n in nodes if fp not in n["keys"]]
+            mark = " (la tuya)" if fp == mine else ""
+            rows.append(f"{fp + mark:<22} {len(nodes) - len(missing)} de {len(nodes):<6} {', '.join(missing) or '-'}")
+        if mine and mine not in fps:
+            rows.append(f"{mine + ' (la tuya)':<22} 0 de {len(nodes):<6} todos: añádela con «keys add» desde una clave que valga")
+        return "\n".join(rows)
 
     def cmd_node(self, args, line):
         if len(args) < 2 or args[1].lower() not in NODE_ACTIONS:

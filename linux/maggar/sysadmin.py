@@ -97,6 +97,12 @@ class Network:
         game = msg.get("game")
         entry["hosting"] = game if isinstance(game, dict) else None
         with self.lock:
+            # Un equipo que se reinicia vuelve con otro id en la misma dirección: el viejo sobra
+            for peer in [p for p, n in self.nodes.items()
+                         if p != info["peer"] and n["port"] == entry["port"]
+                         and (n["ip"] == ip or n["nick"] == entry["nick"])]:
+                if self.nodes[peer]["seen"] <= entry["seen"]:
+                    del self.nodes[peer]
             self.nodes[info["peer"]] = entry
 
     def _probe_loop(self):
