@@ -1,0 +1,5 @@
+cd ~
+wget https://github.com/user161803/Maggar.io/releases/download/v1.2.1/maggar-linux-1.2.1.tar.gz
+tar xzf maggar-linux-1.2.1.tar.gz
+cd maggar-linux-1.2.1
+./install.sh
