@@ -2,11 +2,14 @@
 Actualizaciones automáticas de la app de Linux.
 
 Las versiones se publican como «releases» del repositorio de GitHub (las crea el workflow
-.github/workflows/release.yml al subir una etiqueta vX.Y.Z). Cada una lleva el paquete
-maggar-linux-X.Y.Z.tar.gz y un archivo SHA256SUMS.
+.github/workflows/release.yml). Cada una lleva el paquete maggar-linux-X.Y.Z.tar.gz y un
+archivo SHA256SUMS.
 
-  1. Al abrir la app (y luego cada pocas horas mientras está abierta) se pregunta a GitHub
-     cuál es la última versión publicada.
+  1. Al abrir la app (y luego cada pocas horas mientras está abierta) se descarga el
+     SHA256SUMS de la última versión publicada, que dice cuál es y la suma de su paquete.
+     Se usan las descargas normales de github.com, no la API de GitHub: la API sin cuenta
+     solo admite 60 consultas por hora y por IP, y en una red donde muchos equipos salen
+     con la misma IP se agotan.
   2. Si es más nueva, se descarga, se comprueba su SHA-256 y se guarda en
      ~/.local/share/maggar/updates.
   3. Se instala al abrir la app, o al momento con el botón «Reiniciar y actualizar»: se
@@ -31,7 +34,7 @@ import urllib.parse
 import urllib.request
 
 REPO = "user161803/Maggar.io"
-RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES_BASE = f"https://github.com/{REPO}/releases"
 CHECK_EVERY = 6 * 3600          # como mucho, una consulta a GitHub cada 6 horas
 BACKGROUND_TICK = 600
 MAX_PACKAGE = 20 << 20
@@ -117,7 +120,7 @@ class Updater:
         self.updates_dir = os.path.join(data_dir, "updates")
         self.state_file = os.path.join(state_dir, "update.json")
         self.settings_file = os.path.join(data_dir, "settings.json")
-        self.url = os.environ.get("MAGGAR_UPDATE_URL") or RELEASES_URL
+        self.base = (os.environ.get("MAGGAR_UPDATE_BASE") or RELEASES_BASE).rstrip("/")
         self.log = log
         self.lock = threading.Lock()
         self.status = {"state": "idle"}       # idle | checking | downloading | ready | uptodate | error | off
@@ -181,42 +184,39 @@ class Updater:
         with self.lock:
             self.status = {"state": "checking"}
         try:
-            rel = json.loads(_get(self.url, 1 << 20, timeout).decode("utf-8"))
+            sums = _get(f"{self.base}/latest/download/SHA256SUMS", 64 << 10, timeout).decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 with self.lock:
                     self.status = {"state": "uptodate"}
                 raise NoReleases("todavía no hay ninguna versión publicada en GitHub")
+            if e.code in (403, 429):
+                raise UpdateError(f"GitHub ha rechazado la descarga ({e.code}). Si se repite, puede que la red "
+                                  "de este equipo bloquee github.com")
             raise UpdateError(f"GitHub respondió con un error ({e.code})")
         finally:
             self._update_state(last_check=time.time())
-        version = parse_version(rel.get("tag_name"))
-        if version is None:
-            raise UpdateError(f"etiqueta de versión no válida: {rel.get('tag_name')!r}")
+        found = None
+        for line in sums.splitlines():
+            m = re.fullmatch(r"([0-9a-fA-F]{64})\s+\*?(maggar-linux-(\d+\.\d+\.\d+)\.tar\.gz)", line.strip())
+            if m:
+                found = (parse_version(m.group(3)), m.group(2), m.group(1).lower())
+        if found is None or found[0] is None:
+            raise UpdateError("el SHA256SUMS de la última versión no tiene el paquete")
+        version, name, sha = found
         self._update_state(latest=fmt(version))
         if version <= self.current or version == self.skipped():
             with self.lock:
                 self.status = {"state": "uptodate", "latest": fmt(version)}
             return None
-        name = f"maggar-linux-{fmt(version)}.tar.gz"
-        assets = {a.get("name"): a.get("browser_download_url") for a in rel.get("assets") or []}
-        if name not in assets or "SHA256SUMS" not in assets:
-            raise UpdateError(f"la versión {fmt(version)} no tiene el paquete o SHA256SUMS")
-        return {"version": version, "name": name, "url": assets[name], "sums": assets["SHA256SUMS"],
-                "notes": str(rel.get("body") or "")[:4000]}
+        return {"version": version, "name": name, "sha256": sha,
+                "url": f"{self.base}/download/v{fmt(version)}/{name}"}
 
     def download(self, rel, timeout=60):
         """Descarga el paquete, comprueba su SHA-256 y lo deja preparado para instalar."""
         with self.lock:
             self.status = {"state": "downloading", "version": fmt(rel["version"])}
-        sums = _get(rel["sums"], 64 << 10, timeout).decode("utf-8", "replace")
-        expected = None
-        for line in sums.splitlines():
-            parts = line.split()
-            if len(parts) == 2 and parts[1].lstrip("*") == rel["name"]:
-                expected = parts[0].lower()
-        if not expected or not re.fullmatch(r"[0-9a-f]{64}", expected):
-            raise UpdateError("SHA256SUMS no tiene la suma del paquete")
+        expected = rel["sha256"]
         data = _get(rel["url"], MAX_PACKAGE, timeout)
         if hashlib.sha256(data).hexdigest() != expected:
             raise UpdateError("la suma SHA-256 del paquete no coincide; se descarta")

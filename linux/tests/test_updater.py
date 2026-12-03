@@ -84,29 +84,31 @@ class UpdaterTest(unittest.TestCase):
         with open(app_py, "w", encoding="utf-8") as fh:
             fh.write(text)
         subprocess.run(["sh", os.path.join(src, "linux", "build.sh")], check=True, stdout=subprocess.DEVNULL)
+        # Imita las descargas de GitHub: releases/latest/download/SHA256SUMS y
+        # releases/download/vX.Y.Z/<paquete>
         cls.www = os.path.join(cls.tmp, "www")
-        os.makedirs(cls.www)
+        cls.latest = os.path.join(cls.www, "releases", "latest", "download")
+        cls.assets = os.path.join(cls.www, "releases", "download", f"v{cls.new}")
+        os.makedirs(cls.latest)
+        os.makedirs(cls.assets)
         cls.pkg = f"maggar-linux-{cls.new}.tar.gz"
-        shutil.copy(os.path.join(src, "linux", "dist", cls.pkg), cls.www)
+        shutil.copy(os.path.join(src, "linux", "dist", cls.pkg), cls.assets)
 
         port = free_port()
         cls.server = ThreadingHTTPServer(("127.0.0.1", port), lambda *a, **k: Quiet(*a, directory=cls.www, **k))
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{port}"
-        cls.env["MAGGAR_UPDATE_URL"] = f"{base}/latest.json"
+        cls.env["MAGGAR_UPDATE_BASE"] = f"{base}/releases"
         cls.write_release(good_sum=True)
-        with open(os.path.join(cls.www, "latest.json"), "w") as fh:
-            json.dump({"tag_name": f"v{cls.new}", "body": "pruebas", "assets": [
-                {"name": cls.pkg, "browser_download_url": f"{base}/{cls.pkg}"},
-                {"name": "SHA256SUMS", "browser_download_url": f"{base}/SHA256SUMS"}]}, fh)
 
     @classmethod
     def write_release(cls, good_sum):
-        digest = hashlib.sha256(read(os.path.join(cls.www, cls.pkg), "rb")).hexdigest()
+        digest = hashlib.sha256(read(os.path.join(cls.assets, cls.pkg), "rb")).hexdigest()
         if not good_sum:
             digest = "0" * 64
-        with open(os.path.join(cls.www, "SHA256SUMS"), "w") as fh:
-            fh.write(f"{digest}  {cls.pkg}\n")
+        for folder in (cls.latest, cls.assets):
+            with open(os.path.join(folder, "SHA256SUMS"), "w") as fh:
+                fh.write(f"{digest}  {cls.pkg}\n")
 
     @classmethod
     def tearDownClass(cls):
@@ -197,7 +199,7 @@ class UpdaterTest(unittest.TestCase):
 
     def test_only_https_or_localhost(self):
         with self.assertRaises(updater.UpdateError):
-            updater._check_url("http://192.168.1.5/latest.json")
+            updater._check_url("http://192.168.1.5/releases/latest/download/SHA256SUMS")
         updater._check_url("https://api.github.com/repos/x/y/releases/latest")
 
 
