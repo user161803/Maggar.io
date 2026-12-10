@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import adminkey  # noqa: E402
 import sysadmin  # noqa: E402
 import sysconsole  # noqa: E402
-from test_p2p import api, free_port, wait_for  # noqa: E402
+from test_p2p import kill_all, api, free_port, wait_for  # noqa: E402
 
 
 class SysadminTest(unittest.TestCase):
@@ -38,6 +38,7 @@ class SysadminTest(unittest.TestCase):
         with open(keys, "w") as fh:
             fh.write(f"# prueba\n{adminkey.public_key(cls.x)}  # sysadmin de prueba\n")
         cls.procs, cls.http, cls.p2p = {}, {}, {}
+        cls.addClassCleanup(kill_all, cls.procs)
         for name in ("A", "B", "C"):
             cls.p2p[name], cls.http[name] = free_port(), free_port()
             env = dict(os.environ, MAGGAR_SYSADMIN_KEYS=keys, XDG_STATE_HOME=os.path.join(cls.tmp, "state", name))

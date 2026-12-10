@@ -22,7 +22,7 @@ for path in (APP_DIR, HERE, os.path.dirname(os.path.dirname(HERE))):
 import adminkey  # noqa: E402
 import sysadmin  # noqa: E402
 import sysconsole  # noqa: E402
-from test_p2p import api, free_port, wait_for  # noqa: E402
+from test_p2p import kill_all, api, free_port, wait_for  # noqa: E402
 
 NAMES = {"A": "Ana", "B": "Bea", "C": "Carl", "D": "Dani"}
 
@@ -35,6 +35,7 @@ class MergeSplitTest(unittest.TestCase):
         with open(keys, "w") as fh:
             fh.write(adminkey.public_key(cls.x) + "\n")
         cls.procs, cls.http, cls.p2p = {}, {}, {}
+        cls.addClassCleanup(kill_all, cls.procs)
         for n in NAMES:
             cls.p2p[n], cls.http[n] = free_port(), free_port()
         for n in NAMES:

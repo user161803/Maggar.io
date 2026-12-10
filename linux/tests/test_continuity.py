@@ -18,13 +18,14 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(os.path.dirname(HERE), "maggar", "maggar.py")
 sys.path.insert(0, HERE)
-from test_p2p import api, free_port, wait_for  # noqa: E402
+from test_p2p import kill_all, api, free_port, wait_for  # noqa: E402
 
 
 class ContinuityTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="maggar-continuity-test-")
         self.procs, self.ports = {}, {}
+        self.addCleanup(kill_all, self.procs)
 
     def tearDown(self):
         for p in self.procs.values():
@@ -51,11 +52,16 @@ class ContinuityTest(unittest.TestCase):
         self.procs[n].send_signal(signal.SIGTERM)
         self.procs[n].wait(15)
 
+    CORNERS = {}
+
     def play(self, http, pid, seconds=0.0):
+        # Cada jugador va a su rincón del mapa: si fueran al mismo punto, uno podría comerse
+        # trozos del otro (p. ej. tras reventar con un virus) y la masa no sería la esperada
+        tx, ty = self.CORNERS.setdefault(pid, [(1200, 1200), (4800, 4800), (1200, 4800)][len(self.CORNERS) % 3])
         end = time.time() + seconds
-        res = api(http, type="update", id=pid, tx=3000, ty=3000)
+        res = api(http, type="update", id=pid, tx=tx, ty=ty)
         while time.time() < end:
-            res = api(http, type="update", id=pid, tx=3000, ty=3000)
+            res = api(http, type="update", id=pid, tx=tx, ty=ty)
             time.sleep(0.1)
         return res
 

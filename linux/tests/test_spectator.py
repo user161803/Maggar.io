@@ -15,13 +15,14 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(os.path.dirname(HERE), "maggar", "maggar.py")
 sys.path.insert(0, HERE)
-from test_p2p import api, free_port, wait_for  # noqa: E402
+from test_p2p import kill_all, api, free_port, wait_for  # noqa: E402
 
 
 class SpectatorTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="maggar-spectator-test-")
         self.procs, self.http, self.p2p = {}, {}, {}
+        self.addCleanup(kill_all, self.procs)
         for n in ("A", "B", "C"):
             self.http[n], self.p2p[n] = free_port(), free_port()
         for n in ("A", "B", "C"):

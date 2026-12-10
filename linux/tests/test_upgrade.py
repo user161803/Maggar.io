@@ -33,7 +33,7 @@ for path in (os.path.join(LINUX, "maggar"), HERE, REPO):
     sys.path.insert(0, path)
 import sysadmin  # noqa: E402
 import sysconsole  # noqa: E402
-from test_p2p import api, free_port, wait_for  # noqa: E402
+from test_p2p import kill_all, api, free_port, wait_for  # noqa: E402
 
 
 def have_v1():
@@ -70,6 +70,7 @@ class UpgradeTest(unittest.TestCase):
             fh.write(text)
         cls.current = version_of(os.path.join(LINUX, "maggar", "maggar.py"))
         cls.procs = []
+        cls.addClassCleanup(kill_all, cls.procs)
 
     @classmethod
     def tearDownClass(cls):

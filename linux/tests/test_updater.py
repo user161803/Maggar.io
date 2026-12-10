@@ -15,7 +15,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tarfile
@@ -46,10 +45,8 @@ def bump(version):
     return f"{a}.{b}.{c + 1}"
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_p2p import free_port  # noqa: E402  (fuera del rango de puertos efímeros)
 
 
 def installed_version(env):

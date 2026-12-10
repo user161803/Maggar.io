@@ -20,7 +20,7 @@ for path in (APP_DIR, HERE, os.path.dirname(os.path.dirname(HERE))):
 import adminkey  # noqa: E402
 import sysadmin  # noqa: E402
 import sysconsole  # noqa: E402
-from test_p2p import api, free_port, wait_for  # noqa: E402
+from test_p2p import kill_all, api, free_port, wait_for  # noqa: E402
 
 
 class KeysTest(unittest.TestCase):
@@ -31,6 +31,7 @@ class KeysTest(unittest.TestCase):
         with open(cls.keys, "w") as fh:
             fh.write(adminkey.public_key(cls.f) + "\n")
         cls.procs, cls.http, cls.p2p = {}, {}, {}
+        cls.addClassCleanup(kill_all, cls.procs)
 
     @classmethod
     def tearDownClass(cls):

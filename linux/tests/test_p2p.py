@@ -5,6 +5,7 @@ clave para entrar, comandos de admin firmados y relevo cuando el anfitrión se c
     python3 -m unittest discover linux/tests
 """
 import json
+import random
 import os
 import shutil
 import signal
@@ -20,10 +21,34 @@ import urllib.request
 APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "maggar", "maggar.py")
 
 
+_given = set()
+
+
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """Un puerto libre FUERA del rango de puertos efímeros (32768-60999 en Linux): si no, una
+    conexión saliente de otro equipo de la prueba podría quitárselo antes de que lo use."""
+    while True:
+        port = random.randrange(20000, 30000)
+        if port in _given:
+            continue
+        try:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        _given.add(port)
+        return port
+
+
+def kill_all(procs):
+    """Apaga los equipos de una prueba (también si su arranque falló a medias)."""
+    for p in (procs.values() if isinstance(procs, dict) else procs):
+        if p.poll() is None:
+            p.kill()
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def api(port, **payload):
@@ -49,6 +74,7 @@ class P2PTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="maggar-p2p-test-")
         self.procs = {}
+        self.addCleanup(kill_all, self.procs)
         self.http = {}
         first = None
         for name in ("A", "B", "C"):
