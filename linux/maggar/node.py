@@ -716,6 +716,8 @@ class Node:
         with self.lock:
             self.join_password = s.get("join_password") or ""
             self.local = {pid: dict(info) for pid, info in (s.get("local") or {}).items()}
+            for pid in self.local:
+                self.view_time[pid] = time.monotonic()
             self.role = "connecting"
         self._notify(f"Volviendo a «{name}»…", 10)
         cands = []
@@ -2253,7 +2255,9 @@ class Node:
                 return {"error": "unknown_player"}
             role = self.role
             view = self.views.get(pid)
-            age = time.monotonic() - self.view_time.get(pid, 0)
+            # Sin ninguna vista aún (p. ej. recién recuperado al volver a abrir la app), se cuenta
+            # desde ahora: si no, parecería que lleva siglos sin noticias y se daría por perdido
+            age = time.monotonic() - self.view_time.setdefault(pid, time.monotonic())
             host = self.leader["nick"] if self.leader else ""
             notice = self.notice if time.monotonic() - self.notice_at < self.notice_for else ""
         if role == "idle":
