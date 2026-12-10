@@ -330,6 +330,7 @@ class Node:
         self.manual = set(tuple(p) for p in peers)
         self.followers = {}              # (anfitrión) peer → Conn
         self.viewports = {}              # (anfitrión) id → (vw, vh)
+        self.spectators = {}             # (anfitrión) (equipo, id de ventana) → qué mira
         self.challenges = {}             # (anfitrión) reto de admin → caduca
         self.loop_gen = 0
         self.ping_ms = None
@@ -1254,6 +1255,9 @@ class Node:
             return None
         if t == "join":
             return self._join_player(peer, ip, msg)
+        if t == "spec":
+            self._register_spectator(peer, msg)
+            return None
         if t == "leave":
             with game.lock:
                 p = game.players.get(msg.get("pid"))
@@ -1290,6 +1294,18 @@ class Node:
             split = int(game.clamp(game.num(msg.get("split")) or 0, 0, 4))
             p["split_req"] = min(4, p["split_req"] + split)
             p["eject"] = bool(msg.get("eject"))
+
+    def _register_spectator(self, peer, msg):
+        sid = str(msg.get("sid") or "")[:16]
+        if not sid:
+            return
+        with game.lock:
+            self.spectators[(peer, sid)] = {
+                "follow": msg.get("follow") if isinstance(msg.get("follow"), str) else None,
+                "overview": bool(msg.get("overview")),
+                "vw": game.clamp(game.num(msg.get("vw")) or 1200, 200, 4000),
+                "vh": game.clamp(game.num(msg.get("vh")) or 800, 200, 4000),
+                "seen": time.monotonic()}
 
     def _join_player(self, peer, ip, msg):
         with game.lock:
@@ -1403,6 +1419,14 @@ class Node:
                     for pid in list(self.viewports):
                         if pid not in game.players:
                             del self.viewports[pid]
+                    # Espectadores: lo que ve cada uno (se olvida al que deja de pedirlo)
+                    mono = time.monotonic()
+                    for key, sp in list(self.spectators.items()):
+                        if mono - sp["seen"] > 3.0:
+                            del self.spectators[key]
+                            continue
+                        views.setdefault(key[0], {})["spec:" + key[1]] = game.build_spectator_view(
+                            sp["follow"], sp["overview"], sp["vw"], sp["vh"])
                     if t0 - last_snap >= SNAPSHOT_EVERY:
                         rank_updates = ranking_tick()
                         last_snap = t0
@@ -2081,6 +2105,8 @@ class Node:
         self.ui_seen = time.monotonic()
         if kind == "update":
             return self._ui_update(data)
+        if kind == "specview":
+            return self._ui_specview(data)
         if kind == "lobby":
             return self._ui_lobby()
         if kind == "join":
@@ -2190,6 +2216,32 @@ class Node:
         elif res.get("error") in ("no_host", "timeout", "host_changed"):
             return {"error": "no_host"}
         return res
+
+    def _ui_specview(self, data):
+        """El modo espectador de la ventana: pide lo que ve y dice a quién sigue."""
+        sid = str(data.get("sid") or "")[:16]
+        with self.lock:
+            role = self.role
+            conn = self.leader_conn
+            key = "spec:" + sid
+            view = self.views.get(key)
+            age = time.monotonic() - self.view_time.get(key, 0)
+            host = self.leader["nick"] if self.leader else ""
+            notice = self.notice if time.monotonic() - self.notice_at < self.notice_for else ""
+        if role == "idle" or not sid:
+            return {"error": "no_game"}
+        msg = {"t": "spec", "sid": sid, "follow": data.get("follow"), "overview": bool(data.get("overview")),
+               "vw": data.get("vw"), "vh": data.get("vh")}
+        if role == "leader":
+            self._register_spectator(self.peer, msg)
+        elif role == "follower" and conn is not None:
+            conn.send(msg, droppable=True)
+        if view is None or age > 5:
+            return {"wait": True, "reconnecting": role == "connecting", "notice": notice}
+        out = dict(view)
+        out.update(host=host, notice=notice, reconnecting=role == "connecting" or (role == "follower" and age > 0.6),
+                   net=None if role == "leader" else (round(self.ping_ms) if self.ping_ms is not None else None))
+        return out
 
     def _ui_update(self, data):
         pid = self.resolve(data.get("id"))

@@ -61,6 +61,11 @@ let busy = false;
 let loadedVersion = null;  // versión del programa cuando se cargó esta página
 let restarting = false;
 let resumeId = null;       // jugador de este equipo que sigue vivo en la partida
+let pendingSpectate = false;
+let spectating = false;    // modo espectador: se mira la partida sin jugador propio
+let specFollow = null;     // a quién sigue la cámara (null = al primero)
+let specOverview = false;  // ver el mapa entero
+const specId = Math.random().toString(36).slice(2, 10);
 const cam = { x: 3000, y: 3000, zoom: 1, ready: false };
 const view = new Map();   // id → posición interpolada {x, y, r}
 
@@ -161,7 +166,7 @@ function renderLobby(l) {
     // ¿Este equipo ya tiene un jugador vivo en la partida? (p. ej. al volver tras actualizarse)
     const alive = (l.mine || []).find(m => m.alive);
     resumeId = alive ? alive.id : null;
-    if (alive && !running && !joining) {
+    if (alive && !running && !joining && !spectating) {
       playBtn.textContent = `Seguir jugando como ${alive.name}`;
       let auto = null;
       try { auto = sessionStorage.getItem('maggar-pid'); } catch (_) { /* sin almacenamiento */ }
@@ -185,12 +190,20 @@ function renderLobby(l) {
     const meta = document.createElement('small');
     meta.textContent = `${g.host} · ${plural(g.humans, 'jugador', 'jugadores')} · ${plural(g.bots, 'bot', 'bots')}`;
     info.append(name, meta);
+    const actions = document.createElement('div');
+    actions.className = 'g-actions';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn-small';
     btn.textContent = 'Unirse';
     btn.addEventListener('click', () => enter(g));
-    li.append(info, btn);
+    const watch = document.createElement('button');
+    watch.type = 'button';
+    watch.className = 'btn-small btn-ghost';
+    watch.textContent = 'Espectar';
+    watch.addEventListener('click', () => enter(g, '', true));
+    actions.append(btn, watch);
+    li.append(info, actions);
     return li;
   });
   if (!items.length) {
@@ -237,7 +250,7 @@ $('btn-update').addEventListener('click', async () => {
   }
 });
 
-setInterval(() => { if (!running && !busy) refreshLobby(); }, 1000);
+setInterval(() => { if (!running && !spectating && !busy) refreshLobby(); }, 1000);
 refreshLobby();
 
 function enterError(res) {
@@ -255,11 +268,12 @@ function enterError(res) {
   }
 }
 
-async function enter(g, password = '') {
+async function enter(g, password = '', spectate = false) {
   if (busy) return;
   statusEl.textContent = '';
   if (g.pw && !password) {
     pendingGid = g.gid;
+    pendingSpectate = spectate;
     $('join-pass-label').textContent = `Clave de «${g.name}»`;
     joinPassInput.value = '';
     joinPassForm.classList.remove('hidden');
@@ -275,7 +289,7 @@ async function enter(g, password = '') {
     pendingGid = null;
     joinPassForm.classList.add('hidden');
     await refreshLobby();
-    playBtn.focus();
+    if (spectate) startSpectating(); else playBtn.focus();
   } catch (_) {
     statusEl.textContent = 'No se ha podido conectar.';
   } finally {
@@ -286,7 +300,7 @@ async function enter(g, password = '') {
 joinPassForm.addEventListener('submit', e => {
   e.preventDefault();
   const g = lobby && lobby.games.find(x => x.gid === pendingGid);
-  if (g) enter(g, joinPassInput.value);
+  if (g) enter(g, joinPassInput.value, pendingSpectate);
 });
 
 createOpenBtn.addEventListener('click', () => {
@@ -504,6 +518,76 @@ window.addEventListener('beforeunload', () => {
   send({ type: 'closing' });
 });
 
+// ───────── Modo espectador ─────────
+function startSpectating() {
+  if (!lobby || !lobby.game || spectating) return;
+  spectating = true;
+  specFollow = null;
+  specOverview = false;
+  view.clear();
+  state = null;
+  cam.ready = false;
+  overlay.classList.add('hidden');
+  document.body.classList.add('playing', 'spectating');
+  specLoop();
+}
+
+function stopSpectating(message) {
+  spectating = false;
+  document.body.classList.remove('spectating');
+  showMenu(null, message);
+}
+
+async function specLoop() {
+  let failures = 0;
+  while (spectating) {
+    const t0 = performance.now();
+    try {
+      const res = await api({ type: 'specview', sid: specId, follow: specFollow, overview: specOverview,
+                              vw: W / 2 / cam.zoom + 150, vh: H / 2 / cam.zoom + 150 });
+      failures = 0;
+      if (!spectating) return;
+      if (res.error) { stopSpectating('Ya no estás en la partida.'); return; }
+      toast(res.notice);
+      $('net-banner').classList.toggle('hidden', !res.reconnecting);
+      if (res.players) {
+        state = res;
+        if (res.world) worldSize = res.world;
+        updatePause(res.paused);
+        updateLeaderboard(res.lb, 0, 0);
+        const f = res.focus;
+        if (f && f.id !== specFollow && specFollow !== null && !res.lb.some(x => x.id === specFollow)) specFollow = null;
+        $('spec-text').textContent = specOverview ? 'Mapa entero'
+          : f ? `Siguiendo a ${f.n} · ${f.pos}º · masa ${f.m}` : 'No hay nadie jugando';
+      }
+    } catch (_) {
+      if (++failures > 30) { stopSpectating('El programa de Maggar.io no responde.'); return; }
+      await sleep(200);
+    }
+    const wait = 1000 / 30 - (performance.now() - t0);
+    if (wait > 0) await sleep(wait);
+  }
+}
+
+function specCycle(step) {
+  const ids = (state && state.lb || []).filter(x => !x.a).map(x => x.id);
+  if (!ids.length) return;
+  const cur = state.focus ? ids.indexOf(state.focus.id) : -1;
+  specFollow = ids[(cur + step + ids.length) % ids.length];
+  specOverview = false;
+}
+
+lbList.addEventListener('click', e => {
+  const li = e.target.closest('li[data-id]');
+  if (spectating && li) { specFollow = li.dataset.id; specOverview = false; }
+});
+
+$('btn-spectate').addEventListener('click', () => {
+  forgetPlaying();
+  resumeId = null;
+  startSpectating();
+});
+
 // ───────── Partida guardada y ranking histórico ─────────
 $('btn-resume').addEventListener('click', async () => {
   $('btn-resume').disabled = true;
@@ -532,9 +616,10 @@ function renderRanking(rows) {
 }
 
 // ───────── Clasificación (sin innerHTML: los nombres no pueden inyectar HTML) ─────────
-function lbRow(pos, name, score, isMe) {
+function lbRow(pos, name, score, isMe, id) {
   const li = document.createElement('li');
   if (isMe) li.className = 'me';
+  if (id) li.dataset.id = id;
   const a = document.createElement('span'); a.className = 'pos'; a.textContent = pos + '.';
   const b = document.createElement('span'); b.className = 'name'; b.textContent = name;
   const c = document.createElement('span'); c.className = 'score'; c.textContent = score;
@@ -543,12 +628,14 @@ function lbRow(pos, name, score, isMe) {
 }
 
 function updateLeaderboard(lb, rank, myMass) {
-  const key = JSON.stringify(lb) + rank;
+  const key = JSON.stringify(lb) + rank + (spectating && state && state.focus ? state.focus.id : '');
   if (key === lbKey) return;
   lbKey = key;
   lbList.replaceChildren();
-  lb.forEach((p, i) => lbList.append(lbRow(i + 1, p.a ? p.n + ' 💤' : p.n, p.m, p.id === playerId)));
-  if (rank > lb.length) {
+  lb.forEach((p, i) => lbList.append(lbRow(i + 1, p.a ? p.n + ' 💤' : p.n, p.m,
+                                           spectating ? state && state.focus && p.id === state.focus.id : p.id === playerId,
+                                           p.id)));
+  if (!spectating && rank > lb.length) {
     const sep = document.createElement('li');
     sep.className = 'sep';
     sep.textContent = '···';
@@ -659,6 +746,13 @@ window.addEventListener('keydown', e => {
     if (e.key === 'Escape') closeAdmin();
     return;                      // escribiendo en la consola: no mover la célula
   }
+  if (spectating) {
+    if (e.key === 'Escape') stopSpectating();
+    else if (e.key === 'ArrowRight') specCycle(1);
+    else if (e.key === 'ArrowLeft') specCycle(-1);
+    else if (e.code === 'Space') { e.preventDefault(); specOverview = !specOverview; }
+    return;
+  }
   if (!running) {
     if (e.key === 'Enter' && e.target === nameInput && lobby && lobby.game) play();
     return;
@@ -673,7 +767,7 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => { if (e.code === 'KeyW') ejectHeld = false; });
 window.addEventListener('blur', () => { ejectHeld = false; });
 window.addEventListener('wheel', e => {
-  if (!running || !adminEl.classList.contains('hidden')) return;
+  if (!(running || spectating) || !adminEl.classList.contains('hidden')) return;
   userZoom = Math.min(1.8, Math.max(0.45, userZoom * Math.exp(-e.deltaY * 0.0012)));
 }, { passive: true });
 
@@ -851,7 +945,7 @@ function draw(dt) {
   for (const p of state.players) {
     const fill = p.c, stroke = shade(p.c), mine = p.id === playerId;
     for (const [id, x, y, r] of p.cells) {
-      cells.push({ v: ent(id, x, y, r, k, seen), fill, stroke, mine,
+      cells.push({ v: ent(id, x, y, r, k, seen), fill, stroke, mine: mine && !spectating,
                    name: p.a ? p.n + ' 💤' : p.n, away: !!p.a, shield: !!p.s });
     }
   }
@@ -859,14 +953,23 @@ function draw(dt) {
   const ejected = state.ejected.map(([id, x, y, color]) => ({ v: ent(id, x, y, EJECT_R, k, seen), color }));
   for (const id of view.keys()) if (!seen.has(id)) view.delete(id);
 
-  // Cámara: centro de mis células y zoom según su tamaño
-  const mine = cells.filter(c => c.mine);
-  if (mine.length) {
+  // Cámara: centro de mis células y zoom según su tamaño (o lo que mira el espectador)
+  const mine = spectating ? [] : cells.filter(c => c.mine);
+  let camTarget = null;
+  if (spectating && state.cam) {
+    const base = Math.max(W / 1920, H / 1080);
+    camTarget = state.focus
+      ? [state.cam[0], state.cam[1], Math.pow(Math.min(64 / Math.max(1, state.focus.r), 1), 0.4) * base * userZoom]
+      : [state.cam[0], state.cam[1], Math.min(W, H) / (worldSize * 1.08) * userZoom];
+  } else if (mine.length) {
     let sx = 0, sy = 0, sr = 0;
     for (const c of mine) { sx += c.v.x; sy += c.v.y; sr += c.v.r; }
     sx /= mine.length; sy /= mine.length;
     const base = Math.max(W / 1920, H / 1080);
-    const targetZoom = Math.pow(Math.min(64 / sr, 1), 0.4) * base * userZoom;
+    camTarget = [sx, sy, Math.pow(Math.min(64 / sr, 1), 0.4) * base * userZoom];
+  }
+  if (camTarget) {
+    const [sx, sy, targetZoom] = camTarget;
     if (!cam.ready) {
       cam.x = sx; cam.y = sy; cam.zoom = targetZoom; cam.ready = true;
     } else {

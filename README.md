@@ -127,6 +127,7 @@ Se instala en `~/.local` y aparece **Maggar.io** en el menú de aplicaciones; ta
 2. A los demás les aparece en **Partidas en tu red**. Si no aparece, pueden usar **Conectar por IP**.
 3. Al cerrar la app, también para actualizarse, la partida no se corta. Si eras el anfitrión, otro equipo sigue con ella. Tu jugador espera dormido hasta 3 minutos, y al volver a abrir la app sigues donde lo dejaste. Si eras el único equipo, la partida se reanuda desde la copia guardada.
 4. Un **ranking histórico** compartido por toda la red guarda las mejores marcas entre sesiones.
+5. **Modo espectador:** debajo de **Unirse**, **Espectar** entra a mirar sin jugar. La cámara sigue al primero; con las flechas se cambia a quién seguir y con <kbd>Espacio</kbd> se ve el mapa entero.
 
 ### Administración
 

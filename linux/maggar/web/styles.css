@@ -367,6 +367,28 @@ body.paused #game-canvas { filter: saturate(0.4) brightness(0.75); }
 .ranking small { grid-column: 1 / -1; color: var(--muted); font-size: 0.75rem; }
 #saved-box { margin: 0 0 0.9rem; }
 
+.g-actions { display: flex; flex-direction: column; gap: 6px; }
+.btn-ghost { border-color: var(--line); color: var(--muted); font-weight: 600; }
+.btn-ghost:hover { color: var(--text); border-color: var(--muted); background: rgba(255, 255, 255, 0.04); }
+
+.spec-bar {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 14px;
+  max-width: min(460px, calc(100vw - 220px));
+}
+.spec-bar strong { color: var(--aqua); }
+.spec-bar small { color: var(--muted); font-size: 0.75rem; }
+body.spectating .spec-bar { display: flex; }
+body.spectating #stats, body.spectating .controls-hint { display: none; }
+body.spectating #leaderboard { pointer-events: auto; }
+body.spectating #lb-list li[data-id] { cursor: pointer; }
+body.spectating #lb-list li[data-id]:hover .name { text-decoration: underline; }
+
 .game-line { margin-bottom: 0.4rem; color: var(--text); font-size: 0.95rem; }
 .row-links { display: flex; justify-content: space-between; margin-top: 0.3rem; }
 .me-addr { margin-top: 0.4rem; font-size: 0.72rem; color: var(--muted); opacity: 0.8; }

@@ -1512,9 +1512,9 @@ def game_loop():
 
 
 # ───────────────────────── Estado para el cliente ─────────────────────────
-def build_state(p, vw, vh):
+def build_view(cx, cy, vw, vh, me=None):
+    """Lo que se ve desde el punto (cx, cy): un rectángulo de 2·vw × 2·vh."""
     now = clock()
-    cx, cy = center(p) if p["cells"] else p["last_pos"]
     x0, x1, y0, y1 = cx - vw, cx + vw, cy - vh, cy + vh
 
     def visible(x, y, r):
@@ -1525,7 +1525,7 @@ def build_state(p, vw, vh):
         cs = []
         for c in q["cells"]:
             r = radius(c["m"])
-            if q is p or visible(c["x"], c["y"], r):
+            if q is me or visible(c["x"], c["y"], r):
                 cs.append([c["id"], round(c["x"], 1), round(c["y"], 1), round(r, 1)])
         if cs:
             entry = {"id": q["id"], "n": q["name"], "c": q["color"], "cells": cs}
@@ -1545,11 +1545,36 @@ def build_state(p, vw, vh):
                     for v in viruses if visible(v["x"], v["y"], radius(v["m"]))],
         "lb": [dict({"id": q["id"], "n": q["name"], "m": int(total_mass(q))}, **({"a": 1} if is_away(q) else {}))
                for q in ranking[:10]],
-        "rank": next((i + 1 for i, q in enumerate(ranking) if q is p), 0),
-        "mass": int(total_mass(p)),
+        "rank": next((i + 1 for i, q in enumerate(ranking) if q is me), 0),
         "paused": pause_info(),
         "world": WORLD,
     }
+
+
+def build_state(p, vw, vh):
+    cx, cy = center(p) if p["cells"] else p["last_pos"]
+    out = build_view(cx, cy, vw, vh, me=p)
+    out["mass"] = int(total_mass(p))
+    return out
+
+
+def build_spectator_view(follow, overview, vw, vh):
+    """Lo que ve un espectador: sigue a un jugador (o al primero) o mira el mapa entero."""
+    alive = sorted((q for q in players.values() if q["cells"] and not is_away(q)), key=total_mass, reverse=True)
+    if overview or not alive:
+        half = WORLD / 2
+        out = build_view(half, half, half + 200, half + 200)
+        out["cam"] = [half, half]
+        out["focus"] = None
+        return out
+    target = next((q for q in alive if q["id"] == follow), alive[0])
+    cx, cy = center(target)
+    out = build_view(cx, cy, vw, vh)
+    out["cam"] = [round(cx, 1), round(cy, 1)]
+    out["focus"] = {"id": target["id"], "n": target["name"], "m": int(total_mass(target)),
+                    "r": round(sum(radius(c["m"]) for c in target["cells"]), 1),
+                    "pos": alive.index(target) + 1}
+    return out
 
 
 def handle(data, ip="?"):

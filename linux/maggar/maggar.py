@@ -22,7 +22,7 @@ import threading
 import time
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 
 def data_dir(override=None):

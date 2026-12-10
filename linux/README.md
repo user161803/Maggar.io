@@ -47,6 +47,19 @@ La app se actualiza sola (ver [Actualizaciones automáticas](#actualizaciones-au
 
 Los controles son los de siempre: ratón para moverte, <kbd>Espacio</kbd> para dividirte, <kbd>W</kbd> para soltar masa y la rueda para el zoom.
 
+### Modo espectador
+
+En **Partidas en tu red**, debajo de **Unirse**, el botón **Espectar** entra a mirar la partida sin jugador propio. Si la partida tiene clave, la pide igual. Dentro de una partida, el menú tiene también **Mirar sin jugar**.
+
+| Tecla | Qué hace |
+|---|---|
+| <kbd>←</kbd> <kbd>→</kbd> | Seguir al anterior o al siguiente de la clasificación (también se puede pulsar un nombre) |
+| <kbd>Espacio</kbd> | Ver el mapa entero, o volver a seguir a alguien |
+| Rueda | Zoom |
+| <kbd>Esc</kbd> | Volver al menú (desde ahí se puede **Jugar** o **Salir de la partida**) |
+
+Al empezar, la cámara sigue al primero de la clasificación. El equipo que mira cuenta como uno más de la partida: si el anfitrión se va, puede tomar el relevo, y el espectador sigue mirando.
+
 ### Cerrar la app no corta la partida
 
 Al cerrar la ventana se cierra el programa, también cuando se reinicia para actualizarse. Aun así, la partida sigue y se puede retomar:
