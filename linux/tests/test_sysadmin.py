@@ -114,7 +114,7 @@ class SysadminTest(unittest.TestCase):
 
         # Aviso a todos los jugadores
         net.game_request(g, {"op": "gamenotice", "text": "Cenamos en 5 minutos"})
-        self.assertIn("Cenamos", wait_for(lambda: api(C, type="lobby")["notice"]))
+        self.assertTrue(wait_for(lambda: "Cenamos" in api(C, type="lobby")["notice"]))   # (no el aviso anterior)
 
         # Límites por equipo
         b = next(n for n in net.node_list() if n["nick"] == "B")
