@@ -70,6 +70,10 @@ DECAY_PER_SEC = 0.000       # pérdida de masa de las células grandes
 FRICTION = 0.9              # frenado de impulsos por tick
 SPEED = 570                 # velocidad base (px/s de una célula de masa 1)
 
+# Contra «la singularidad» (un jugador tan grande que ocupa el mapa y nadie puede reaparecer)
+MAX_SHARE = 0.10            # parte del mapa que puede ocupar un jugador; si se pasa, encoge rápido (0 = sin límite)
+SPAWN_SHIELD = 3.0          # segundos tras aparecer en los que no te pueden comer (ni puedes comer a nadie)
+
 NEURAL_BOTS = 6             # bots con red neuronal que aprenden de sus errores
 CLASSIC_BOTS = 2            # bots con reglas fijas (rival de referencia para comparar)
 
@@ -189,22 +193,60 @@ def new_virus(x=None, y=None, vx=0.0, vy=0.0):
 
 
 def safe_position(mass):
-    """Busca un punto lejos de células más grandes y de virus."""
+    """Busca un punto lejos de células más grandes y de virus.
+
+    Se prueban 40 puntos y se queda el que tiene más margen hasta la célula peligrosa más
+    cercana: si el mapa está casi lleno, al menos el menos malo (no el último que se probó)."""
     r = radius(mass)
-    fallback = (WORLD / 2, WORLD / 2)
+    margin_edge = min(300, WORLD / 4)
+    threats = [c for p in players.values() if not p.get("away") for c in p["cells"] if c["m"] > mass]
+    best, best_room = (WORLD / 2, WORLD / 2), -1e18
     for _ in range(40):
-        x = random.uniform(300, WORLD - 300)
-        y = random.uniform(300, WORLD - 300)
-        fallback = (x, y)
-        ok = all(
-            not (c["m"] > mass and math.hypot(c["x"] - x, c["y"] - y) < radius(c["m"]) + 400)
-            for p in players.values() for c in p["cells"]
-        ) and all(
-            math.hypot(v["x"] - x, v["y"] - y) > radius(v["m"]) + r + 50 for v in viruses
-        )
-        if ok:
+        x = random.uniform(margin_edge, WORLD - margin_edge)
+        y = random.uniform(margin_edge, WORLD - margin_edge)
+        room = min((math.hypot(c["x"] - x, c["y"] - y) - radius(c["m"]) for c in threats), default=1e9)
+        if any(math.hypot(v["x"] - x, v["y"] - y) < radius(v["m"]) + r + 50 for v in viruses):
+            room -= 1000
+        if room >= 400:
             return x, y
-    return fallback
+        if room > best_room:
+            best, best_room = (x, y), room
+    return best
+
+
+def shielded(p, now):
+    return p.get("shield_until", 0) > now
+
+
+def is_away(p):
+    return bool(p.get("away"))
+
+
+def set_away(p, seconds):
+    """El equipo de este jugador se ha cerrado un momento (p. ej. para actualizarse): se queda
+    quieto, sin comer ni que le coman, y no desaparece hasta que pasen estos segundos."""
+    p["away"] = {"until": clock() + seconds}
+    p["split_req"], p["eject"] = 0, False
+
+
+def clear_away(p):
+    if p.pop("away", None) is not None:
+        p["last_seen"] = clock()
+        p["shield_until"] = clock() + max(SPAWN_SHIELD, 2.0)   # un respiro al volver
+
+
+def limit_size(p):
+    """Si un jugador ocupa más de MAX_SHARE del mapa, pierde masa rápido hasta volver al límite."""
+    if MAX_SHARE <= 0 or not p["cells"]:
+        return
+    limit = MAX_SHARE * WORLD * WORLD / (100 * math.pi)     # área de una célula = π·100·masa
+    total = total_mass(p)
+    if total <= limit:
+        return
+    target = total - (total - limit) * min(1.0, 1.5 * DT)
+    f = target / total
+    for c in p["cells"]:
+        c["m"] *= f
 
 
 # ───────────────────────── Jugadores ─────────────────────────
@@ -258,6 +300,7 @@ def spawn_player(p):
     p["evaluated"] = False
     p["life_bonus"] = 0.0
     p["life_split_kills"] = p["life_virus_hits"] = p["life_ejects"] = 0
+    p["shield_until"] = now + SPAWN_SHIELD
     if p["bot"] and p["kind"] == "neural":
         p["genome"] = BRAIN.assign()
 
@@ -445,7 +488,7 @@ def update_viruses():
 def eat_ejected(now):
     if not ejected:
         return
-    cells = [c for p in players.values() for c in p["cells"]]
+    cells = [c for p in players.values() if not is_away(p) for c in p["cells"]]
     keep = []
     for e in ejected:
         if now - e["born"] < 0.25:
@@ -494,6 +537,8 @@ def pop_cell(p, c, vmass, now):
 def virus_hits(now):
     gone = set()
     for p in players.values():
+        if is_away(p) or shielded(p, now):
+            continue
         for c in list(p["cells"]):
             r = radius(c["m"])
             for v in viruses:
@@ -514,7 +559,8 @@ def virus_hits(now):
 
 def player_collisions():
     now = clock()
-    allc = [(p, c) for p in players.values() for c in p["cells"]]
+    # Los ausentes y los recién aparecidos (con escudo) ni comen ni son comidos
+    allc = [(p, c) for p in players.values() if not is_away(p) and not shielded(p, now) for c in p["cells"]]
     allc.sort(key=lambda t: -t[1]["m"])
     for i, (pa, a) in enumerate(allc):
         if a["m"] <= 0:
@@ -1404,11 +1450,12 @@ def train_parallel(minutes, workers, neural=TRAIN_NEURAL_BOTS, classic=TRAIN_CLA
 def step():
     now = clock()
     for pid in [pid for pid, p in players.items()
-                if not p["bot"] and now - p["last_seen"] > PLAYER_TIMEOUT]:
+                if not p["bot"] and now - p["last_seen"] > PLAYER_TIMEOUT
+                and not (p.get("away") and p["away"]["until"] > now)]:
         del players[pid]
 
     for p in players.values():
-        if not p["cells"] or p.get("frozen"):
+        if not p["cells"] or p.get("frozen") or is_away(p):
             continue
         if p["bot"]:
             if p["kind"] == "neural":
@@ -1423,6 +1470,7 @@ def step():
             eject_mass(p, now)
         move_player(p, now)
         eat_food(p)
+        limit_size(p)
 
     update_ejected()
     update_viruses()
@@ -1465,6 +1513,7 @@ def game_loop():
 
 # ───────────────────────── Estado para el cliente ─────────────────────────
 def build_state(p, vw, vh):
+    now = clock()
     cx, cy = center(p) if p["cells"] else p["last_pos"]
     x0, x1, y0, y1 = cx - vw, cx + vw, cy - vh, cy + vh
 
@@ -1479,7 +1528,12 @@ def build_state(p, vw, vh):
             if q is p or visible(c["x"], c["y"], r):
                 cs.append([c["id"], round(c["x"], 1), round(c["y"], 1), round(r, 1)])
         if cs:
-            out_players.append({"id": q["id"], "n": q["name"], "c": q["color"], "cells": cs})
+            entry = {"id": q["id"], "n": q["name"], "c": q["color"], "cells": cs}
+            if is_away(q):
+                entry["a"] = 1          # ausente: se dibuja translúcido
+            elif shielded(q, now):
+                entry["s"] = 1          # con escudo: se dibuja con un aro
+            out_players.append(entry)
 
     ranking = sorted((q for q in players.values() if q["cells"]), key=total_mass, reverse=True)
     return {
@@ -1489,7 +1543,8 @@ def build_state(p, vw, vh):
                     for e in ejected if visible(e["x"], e["y"], 20)],
         "viruses": [[v["id"], round(v["x"], 1), round(v["y"], 1), round(radius(v["m"]), 1)]
                     for v in viruses if visible(v["x"], v["y"], radius(v["m"]))],
-        "lb": [{"id": q["id"], "n": q["name"], "m": int(total_mass(q))} for q in ranking[:10]],
+        "lb": [dict({"id": q["id"], "n": q["name"], "m": int(total_mass(q))}, **({"a": 1} if is_away(q) else {}))
+               for q in ranking[:10]],
         "rank": next((i + 1 for i, q in enumerate(ranking) if q is p), 0),
         "mass": int(total_mass(p)),
         "paused": pause_info(),
@@ -2271,6 +2326,8 @@ RULES = {
     "decay":         ("DECAY_PER_SEC", 0.0, 0.05, False, "mass lost per second by big cells (0.002 = 0.2 %)"),
     "eject_speed":   ("EJECT_SPEED", 100, 3000, False, "speed of ejected mass"),
     "virus_mass":    ("VIRUS_MASS", 20, 1000, False, "mass of new viruses"),
+    "max_share":     ("MAX_SHARE", 0.0, 0.5, False, "max part of the map one player can cover (0.1 = 10 %, 0 = no limit)"),
+    "spawn_shield":  ("SPAWN_SHIELD", 0, 30, False, "seconds after (re)spawning when you can't be eaten"),
 }
 RULE_DEFAULTS = {name: globals()[var] for name, (var, *_rest) in RULES.items()}
 

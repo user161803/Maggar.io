@@ -29,6 +29,7 @@ import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import adminkey
+import ranking as rankmod
 import server as game
 
 PROTO = 1
@@ -45,6 +46,11 @@ SNAPSHOT_EVERY = 1.0          # copia completa de la partida a todos los equipos
 CANDIDATE_WAIT = 3.0          # cuánto se espera a que el siguiente de la lista tome el relevo
 MEMBER_RECONNECT = 8.0        # tras un relevo, quien no vuelve en este tiempo sale de la lista
 REQUEST_TIMEOUT = 5.0
+AWAY_SECONDS = 180.0          # al cerrar la app (p. ej. para actualizarla), los jugadores esperan dormidos
+CRASH_AWAY_SECONDS = 60.0     # si un equipo se corta sin avisar
+RESUME_AUTO = 180.0           # al abrir, se vuelve solo a la partida si se cerró hace menos de esto
+RESUME_MAX_AGE = 24 * 3600    # después, el menú ofrece «Retomar» durante un día
+SESSION_SAVE_EVERY = 5.0
 MAX_FRAME = 16 << 20
 DEFAULT_FOOD = game.FOOD_COUNT
 DEFAULT_VIRUSES = game.VIRUS_COUNT
@@ -54,6 +60,7 @@ EXTRA_HELP = """
 P2P (this app):
   peers                         Computers in the game, and which one is the host
   notice <text>                 Show a message to every player in the game
+  ranking                       All-time ranking of the network (kept between sessions)
   adminpass <new password>      Change the admin password for everyone
   login / logout                (terminal only) Unlock / lock the admin commands
 """.rstrip("\n")
@@ -330,6 +337,9 @@ class Node:
         self.notice_at = 0.0
         self.ui_seen = 0.0
         self.ui_closing = 0.0
+        self.node_id = stable_node_id()          # fijo entre reinicios (para el ranking)
+        self.ranking = rankmod.Ranking(_data_path("ranking.json"), self.node_id)
+        self.saved_session = load_session()      # partida guardada al cerrar (para retomarla)
         self.notice_for = 6.0
         self.started = time.time()
         self.policy = load_policy()       # lo que el sysadmin permite hacer a este equipo
@@ -504,7 +514,7 @@ class Node:
 
     # ───── Bucle de mantenimiento ─────
     def _housekeeping(self):
-        last_beacon = last_probe = last_ping = 0.0
+        last_beacon = last_probe = last_ping = last_session = 0.0
         while not self.stopping:
             now = time.monotonic()
             try:
@@ -525,6 +535,10 @@ class Node:
                         conn.send({"t": "ping", "at": now}, droppable=True)
                 if role == "leader":
                     self._leader_housekeeping(now)
+                if role in ("leader", "follower") and now - last_session >= SESSION_SAVE_EVERY:
+                    last_session = now
+                    threading.Thread(target=self.save_session, daemon=True).start()
+                    self.ranking.save()
             except Exception:
                 traceback.print_exc()
             time.sleep(0.1)
@@ -588,8 +602,15 @@ class Node:
                 self.role = "idle"
             raise Refused({"error": "unreachable", "reason": f"No se puede conectar con {ip}:{port} ({e})."})
 
-    def leave_game(self):
-        """Sale de la partida. Si somos el anfitrión, otro equipo toma el relevo al momento."""
+    def leave_game(self, away=0.0):
+        """Sale de la partida. Si somos el anfitrión, otro equipo toma el relevo al momento.
+
+        Con away > 0 (se cierra la app, p. ej. para actualizarla) los jugadores de este equipo
+        no se van: se quedan dormidos ese tiempo esperando a que vuelva. Sin away, se borra la
+        partida guardada: el usuario ha decidido salir."""
+        if not away:
+            forget_session()
+            self.saved_session = None
         with self.lock:
             role = self.role
             self.role = "idle"
@@ -600,7 +621,10 @@ class Node:
         if role == "leader" and followers:
             with game.lock:
                 for pid in [pid for pid, p in game.players.items() if p.get("peer") == self.peer]:
-                    del game.players[pid]
+                    if away:
+                        game.set_away(game.players[pid], away)
+                    else:
+                        del game.players[pid]
                 state = make_snapshot()
             with self.lock:
                 members = [m for m in self.members if m["peer"] != self.peer]
@@ -613,7 +637,7 @@ class Node:
         for c in followers:
             c.close()
         if conn is not None:
-            conn.send({"t": "bye"})
+            conn.send({"t": "bye", "away": away})
             time.sleep(0.1)
             conn.close()
         if role == "leader":
@@ -631,12 +655,95 @@ class Node:
             self._fail_pending()
 
     def shutdown(self):
-        self.leave_game()
+        """Se cierra la app: la partida no se corta (otro sigue de anfitrión y los jugadores de
+        este equipo esperan dormidos); al volver a abrirla, se retoma."""
+        if self.config is not None:
+            self.save_session()
+            self.leave_game(away=AWAY_SECONDS)
+        self.ranking.save(force=True)
         self.stopping = True
         try:
             self.http.shutdown()
         except Exception:
             pass
+
+    # ───── Partida guardada (para retomarla al volver a abrir la app) ─────
+    def save_session(self):
+        with self.lock:
+            if self.config is None or self.role not in ("leader", "follower", "connecting"):
+                return
+            sess = {"saved_at": time.time(), "gid": self.config["gid"], "config": self.config,
+                    "epoch": self.epoch, "role": self.role, "join_password": self.join_password,
+                    "local": dict(self.local),
+                    "leader": {"ip": self.leader["ip"], "port": self.leader["port"]}
+                    if self.leader and self.role != "leader" else None,
+                    "members": [dict(self._member_view(m), ip=m.get("ip") or "")
+                                for m in self.members if m["peer"] != self.peer]}
+            if self.role == "leader":
+                with game.lock:
+                    sess["state"] = make_snapshot()
+            else:
+                sess["state"] = self.last_snap
+        write_session(sess)
+        self.saved_session = sess
+
+    def resume_info(self):
+        s = self.saved_session
+        if not isinstance(s, dict) or self.config is not None:
+            return None
+        age = time.time() - float(s.get("saved_at", 0))
+        if age > RESUME_MAX_AGE or not isinstance(s.get("config"), dict):
+            return None
+        return {"name": s["config"].get("name", "?"), "age": int(age), "players": len(s.get("local") or {})}
+
+    def resume(self):
+        """Vuelve a la partida guardada: con quien la siga teniendo o, si ya no la tiene nadie,
+        continuándola en este equipo desde la copia guardada."""
+        s = self.saved_session
+        if self.resume_info() is None:
+            return False
+        name, gid = s["config"]["name"], s["gid"]
+        with self.lock:
+            self.join_password = s.get("join_password") or ""
+            self.local = {pid: dict(info) for pid, info in (s.get("local") or {}).items()}
+            self.role = "connecting"
+        self._notify(f"Volviendo a «{name}»…", 10)
+        cands = []
+        if s.get("leader"):
+            cands.append((s["leader"]["ip"], int(s["leader"]["port"])))
+        for m in s.get("members") or []:
+            if m.get("ip") and (m["ip"], int(m["port"])) not in cands:
+                cands.append((m["ip"], int(m["port"])))
+        for ip, port in cands:
+            if port == self.p2p_port and ip in ("127.0.0.1", lan_ip()):
+                continue
+            try:
+                self._connect(ip, port, gid, resume=True, timeout=2.0)
+                self._notify(f"Has vuelto a «{name}».", 8)
+                return True
+            except (Refused, OSError, ValueError, ConnectionError):
+                continue
+        state = s.get("state")
+        if not isinstance(state, dict):
+            with self.lock:
+                self.role, self.local = "idle", {}
+            self._notify(f"La partida «{name}» ya no está en la red.", 10)
+            forget_session()
+            self.saved_session = None
+            return False
+        me = {"peer": self.peer, "nick": self.nick, "ip": "", "port": self.p2p_port, "order": 0,
+              "version": self.version}
+        others = [dict(m, order=i + 1) for i, m in enumerate(s.get("members") or [])]
+        self._become_host(s["config"], state, [me] + others, int(s.get("epoch", 1)) + 1)
+        with game.lock:
+            for pid in list(self.local):
+                p = game.players.get(pid)
+                if p is not None:
+                    p["peer"] = self.peer
+                    game.clear_away(p)
+        self._notify(f"Partida «{name}» retomada en este equipo.", 8)
+        log(f"Partida «{name}» retomada desde la copia guardada.")
+        return True
 
     def _save_brain(self):
         if game.BRAIN_ACTIVE:
@@ -659,7 +766,7 @@ class Node:
                 pids = list(self.local)
             sock.sendall(encode({"t": "hello", "v": PROTO, "gid": gid, "peer": self.peer, "nick": self.nick,
                                  "port": self.p2p_port, "resume": resume, "pids": pids, "app": self.version,
-                                 "trust": self.trust_records}))
+                                 "trust": self.trust_records, "ranking": self.ranking.export()}))
             msg = read_frame(sock)
             if msg.get("t") == "redirect" and hops < 3:
                 sock.close()
@@ -706,6 +813,8 @@ class Node:
         self.last_snap = msg["state"]
         if msg.get("trust"):
             threading.Thread(target=self.merge_trust, args=(msg["trust"],), daemon=True).start()
+        if msg.get("ranking"):
+            self.ranking.merge(msg["ranking"])
         pw = msg["state"].get("password")
         self.join_password = pw or ""
         if old_pub is not None and old_pub != self.config["admin_pub"] and self.admin_x is not None:
@@ -981,6 +1090,8 @@ class Node:
                 raise ValueError("saludo no válido")
             if hello.get("trust"):
                 self.merge_trust(hello["trust"])
+            if hello.get("ranking"):
+                self.ranking.merge(hello["ranking"])
             reply = self._check_hello(hello, ip)
             sock.sendall(encode(reply))
             if reply["t"] != "challenge":
@@ -1012,6 +1123,7 @@ class Node:
                         p = game.players.get(pid)
                         if p is not None and not p["bot"]:
                             p["peer"], p["ip"] = conn.peer, ip
+                            game.clear_away(p)
                     welcome = self._snap_msg("welcome", make_snapshot())
             if old is not None:
                 old.close()
@@ -1089,12 +1201,17 @@ class Node:
     def _snap_msg(self, kind, state):
         members = [{k: v for k, v in m.items() if k != "pending_until"} for m in self.members]
         return {"t": kind, "epoch": self.epoch, "config": self.config, "members": members,
-                "state": state, "leader": self._leader_public(), "trust": self.trust_records}
+                "state": state, "leader": self._leader_public(), "trust": self.trust_records,
+                "ranking": self.ranking.export()}
 
     def _on_follower_msg(self, conn, msg):
         t = msg.get("t")
         if t == "ping":
             conn.send({"t": "pong", "at": msg.get("at")}, droppable=True)
+            return
+        if t == "bye" and msg.get("away"):
+            self._mark_away(conn.peer, min(float(msg["away"]), 600.0))
+            conn.close()
             return
         if t == "bye":
             conn.close()
@@ -1104,9 +1221,17 @@ class Node:
             reply["t"], reply["req"] = "re", msg["req"]
             conn.send(reply)
 
+    def _mark_away(self, peer, seconds):
+        with game.lock:
+            for p in game.players.values():
+                if not p["bot"] and p.get("peer") == peer and not p.get("away"):
+                    game.set_away(p, seconds)
+
     def _on_follower_closed(self, conn):
         with self.lock:
             if self.followers.get(conn.peer) is conn:
+                if self.role == "leader" and not self.stopping:
+                    self._mark_away(conn.peer, CRASH_AWAY_SECONDS)   # quizá vuelva enseguida
                 del self.followers[conn.peer]
                 self.members = [m for m in self.members if m["peer"] != conn.peer]
                 log(f"{conn.nick} ha salido de la partida.")
@@ -1173,6 +1298,7 @@ class Node:
                 color = game.random_color()
             p = game.create_player(game.unique_name(name), color)
             p["ip"], p["peer"] = ip, peer
+            p["base_name"] = name                # para el ranking (sin el « 2» de los repetidos)
             return {"id": p["id"], "world": game.WORLD, "name": p["name"]}
 
     def _run_signed(self, peer, msg):
@@ -1198,6 +1324,11 @@ class Node:
             return game.ADMIN_HELP + "\n\n" + EXTRA_HELP.strip("\n")
         if cmd == "peers":
             return self._peers_text()
+        if cmd == "ranking":
+            if len(parts) > 1 and parts[1].lower() == "reset":
+                return ("Only the network sysadmin can reset the ranking, because it is shared by every "
+                        "computer: maggar --admin, then «ranking reset».")
+            return self.ranking.text(20)
         if cmd == "notice":
             text = line.split(None, 1)[1].strip() if len(parts) > 1 else ""
             try:
@@ -1240,6 +1371,7 @@ class Node:
             views = {}
             kicked = {}
             snap = None
+            rank_updates = []
             try:
                 with game.lock:
                     if game.PAUSE is not None and game.PAUSE["until"] is not None \
@@ -1263,6 +1395,7 @@ class Node:
                         if pid not in game.players:
                             del self.viewports[pid]
                     if t0 - last_snap >= SNAPSHOT_EVERY:
+                        rank_updates = ranking_tick()
                         last_snap = t0
                         snap = make_snapshot()
                 with self.lock:
@@ -1277,6 +1410,8 @@ class Node:
                             self.kicked_local[pid] = reason
                     followers = list(self.followers.values())
                     snap_bytes = encode(self._snap_msg("snap", snap)) if snap is not None else None
+                for u in rank_updates:
+                    self.ranking.record(**u)
                 for c in followers:
                     c.send({"t": "views", "v": views.get(c.peer, {}), "kicked": kicked}, droppable=True)
                     if snap_bytes is not None:
@@ -1324,7 +1459,7 @@ class Node:
     # con la clave de administración de esa partida.
     FACTORY_ONLY = ("mergeprep", "mergeinto", "splitgame")     # tocan varias partidas o equipos
     GAME_OPS = ("admin", "gamestate", "endgame", "gamenotice") + FACTORY_ONLY
-    NODE_OPS = ("status", "policy", "leave", "notice", "update", "trust")
+    NODE_OPS = ("status", "policy", "leave", "notice", "update", "trust", "ranking", "rankreset")
 
     def _node_public(self):
         """Lo que cualquiera ve de este equipo en la red (llamar con self.lock cogido)."""
@@ -1450,6 +1585,13 @@ class Node:
             return {"ok": False, "out": "Empty message."}
         self.broadcast_notice(text)
         return {"ok": True, "out": "Message shown to every player in the game."}
+
+    def _sysop_ranking(self, cmd):
+        return {"ok": True, "out": self.ranking.text(int(cmd.get("n") or 20)), "data": {"gen": self.ranking.gen}}
+
+    def _sysop_rankreset(self, cmd):
+        self.ranking.reset(cmd.get("gen"))
+        return {"ok": True, "out": f"{self.nick}: ranking reset", "data": {"gen": self.ranking.gen}}
 
     def _sysop_trust(self, cmd):
         before = set(self.factory_keys)
@@ -1676,6 +1818,9 @@ class Node:
                     if isinstance(d.get(key), (int, float)):
                         d[key] += delta
                 d["last_seen"] = game.clock()
+                if isinstance(d.get("_rk"), dict):
+                    d["_rk"]["born"], d["_rk"]["t"] = d.get("born"), game.clock()
+                d.pop("away", None)
                 d["name"] = game.unique_name(str(d.get("name", "Jugador"))[:15])
                 d["genome"] = None
                 cells = d.get("cells") or []
@@ -1968,6 +2113,9 @@ class Node:
             except ValueError as e:
                 return {"error": "admin", "reason": str(e)}
             return {"ok": True}
+        if kind == "resume":
+            threading.Thread(target=self.resume, daemon=True).start()
+            return {"ok": True}
         if kind == "adminLogout":
             self.admin_logout()
             return {"ok": True}
@@ -2000,6 +2148,10 @@ class Node:
             return {"nick": self.nick, "role": self.role, "game": game_info, "games": self.games(),
                     "admin": self.admin_x is not None, "notice": notice,
                     "address": f"{lan_ip()}:{self.p2p_port}", "version": self.version,
+                    "ranking": self.ranking.rows(10), "saved": self.resume_info(),
+                    "mine": [{"id": pid, "name": info.get("name", "?"),
+                              "alive": isinstance(self.views.get(pid), dict) and "players" in self.views[pid]}
+                             for pid, info in self.local.items()],
                     "policy": dict(self.policy),
                     "update": self.updater.info() if self.updater else None}
 
@@ -2075,6 +2227,82 @@ def version_at_least(text, minimum):
         return tuple(int(x) for x in str(text).split(".")[:3]) >= minimum
     except ValueError:
         return False          # «?»: un equipo 1.0.0, que no decía su versión
+
+
+def _data_path(name):
+    return os.path.join(os.environ.get("MAGGAR_DATA_DIR") or ".", name)
+
+
+def stable_node_id():
+    path = _data_path("node_id")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = fh.read().strip()
+        if len(value) >= 8:
+            return value[:32]
+    except OSError:
+        pass
+    value = secrets.token_hex(8)
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(value)
+    except OSError:
+        pass
+    return value
+
+
+def load_session():
+    try:
+        with open(_data_path("session.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) and data.get("gid") else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_session(sess):
+    """Guarda la partida (con su clave para entrar: solo la puede leer tu usuario)."""
+    path = _data_path("session.json")
+    try:
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(sess, fh, separators=(",", ":"))
+        os.replace(path + ".tmp", path)
+    except (OSError, TypeError, ValueError) as e:
+        log("No se pudo guardar la partida:", e)
+
+
+def forget_session():
+    try:
+        os.remove(_data_path("session.json"))
+    except OSError:
+        pass
+
+
+def ranking_tick():
+    """Cada segundo (con game.lock cogido): lo que han hecho las personas desde la última vez."""
+    now = game.clock()
+    paused = game.PAUSE is not None
+    out = []
+    for p in game.players.values():
+        if p["bot"]:
+            continue
+        name = p.get("base_name") or p["name"]
+        rk = p.get("_rk")
+        if not isinstance(rk, dict) or rk.get("born") != p.get("born"):
+            rk = p["_rk"] = {"born": p.get("born"), "eaten": 0, "t": now, "frac": 0.0}
+            if p["cells"]:
+                out.append({"name": name, "lives": 1})
+        if p.get("away"):
+            rk["t"] = now
+            continue
+        eaten = max(0, int(p.get("eaten", 0)) - int(rk.get("eaten", 0)))
+        rk["eaten"] = int(p.get("eaten", 0))
+        frac = float(rk.get("frac", 0.0)) + (max(0.0, now - float(rk.get("t", now))) if p["cells"] and not paused else 0.0)
+        secs = int(frac)
+        rk["frac"], rk["t"] = frac - secs, now
+        out.append({"name": name, "best": int(p.get("max_mass", 0)), "eaten": eaten, "secs": secs})
+    return out
 
 
 def _trust_file():

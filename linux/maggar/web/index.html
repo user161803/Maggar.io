@@ -80,6 +80,11 @@
 
       <!-- Sin partida: buscar o crear -->
       <section id="lobby">
+        <div id="saved-box" class="update-box hidden" role="status">
+          <span id="saved-text"></span>
+          <button type="button" class="btn-small" id="btn-resume">Retomar</button>
+        </div>
+
         <h3 class="section-title">Partidas en tu red</h3>
         <ul id="game-list" class="game-list"></ul>
 
@@ -146,6 +151,11 @@
       </div>
 
       <p id="status" class="status" role="status"></p>
+
+      <details id="ranking" class="ranking hidden">
+        <summary>Ranking histórico (masa máxima)</summary>
+        <ol id="rank-list"></ol>
+      </details>
       <p class="how">Mueve el ratón para guiar tu célula. Come a quien sea más pequeño que tú. Los virus verdes revientan a las células grandes.</p>
       <p class="me-addr" id="me-addr"></p>
     </div>

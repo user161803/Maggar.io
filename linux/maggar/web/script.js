@@ -60,6 +60,7 @@ let pendingGid = null;     // partida que pide clave
 let busy = false;
 let loadedVersion = null;  // versión del programa cuando se cargó esta página
 let restarting = false;
+let resumeId = null;       // jugador de este equipo que sigue vivo en la partida
 const cam = { x: 3000, y: 3000, zoom: 1, ready: false };
 const view = new Map();   // id → posición interpolada {x, y, r}
 
@@ -148,6 +149,7 @@ function renderLobby(l) {
   else if (l.version && l.version !== loadedVersion) { location.reload(); return; }   // programa actualizado
   $('me-addr').textContent = `Maggar.io ${l.version || ''}` + (l.address ? ` · Este equipo: ${l.address}` : '');
   renderUpdate(l);
+  renderRanking(l.ranking || []);
   const inGame = !!l.game;
   lobbyEl.classList.toggle('hidden', inGame);
   ingameEl.classList.toggle('hidden', !inGame);
@@ -156,7 +158,23 @@ function renderLobby(l) {
     $('game-line').textContent = l.role === 'connecting'
       ? `«${g.name}»: buscando nuevo anfitrión…`
       : `«${g.name}» · anfitrión: ${g.leader ? 'tú' : g.host} · ${plural(g.machines, 'equipo', 'equipos')}`;
+    // ¿Este equipo ya tiene un jugador vivo en la partida? (p. ej. al volver tras actualizarse)
+    const alive = (l.mine || []).find(m => m.alive);
+    resumeId = alive ? alive.id : null;
+    if (alive && !running && !joining) {
+      playBtn.textContent = `Seguir jugando como ${alive.name}`;
+      let auto = null;
+      try { auto = sessionStorage.getItem('maggar-pid'); } catch (_) { /* sin almacenamiento */ }
+      if (auto === alive.id) play();
+    }
     return;
+  }
+  const saved = l.saved;
+  $('saved-box').classList.toggle('hidden', !saved || l.role === 'connecting');
+  if (saved) {
+    const mins = Math.round(saved.age / 60);
+    $('saved-text').textContent = `Tu partida «${saved.name}» se guardó ` +
+      (mins < 1 ? 'hace un momento.' : mins < 120 ? `hace ${mins} min.` : `hace ${Math.round(mins / 60)} h.`);
   }
   const items = l.games.map(g => {
     const li = document.createElement('li');
@@ -331,6 +349,8 @@ $('probe-form').addEventListener('submit', async e => {
 
 $('btn-exit').addEventListener('click', async () => {
   playerId = null;
+  resumeId = null;
+  forgetPlaying();
   deathPanel.classList.add('hidden');
   playBtn.textContent = 'Jugar';
   await api({ type: 'exitgame' });
@@ -338,8 +358,31 @@ $('btn-exit').addEventListener('click', async () => {
 });
 
 // ───────── Jugar ─────────
+function startPlaying(id, name) {
+  playerId = id;
+  myName = name;
+  view.clear();
+  state = null;
+  cam.ready = false;
+  overlay.classList.add('hidden');
+  document.body.classList.add('playing');
+  try { sessionStorage.setItem('maggar-pid', id); } catch (_) { /* sin almacenamiento */ }
+  running = true;
+  netLoop();
+}
+
+function forgetPlaying() {
+  try { sessionStorage.removeItem('maggar-pid'); } catch (_) { /* sin almacenamiento */ }
+}
+
 async function play() {
   if (joining || !lobby || !lobby.game) return;
+  if (resumeId) {                                 // seguir con el jugador que ya tenemos
+    const me = (lobby.mine || []).find(m => m.id === resumeId);
+    resumeId = null;
+    startPlaying(me.id, me.name);
+    return;
+  }
   joining = true;
   playBtn.disabled = true;
   statusEl.textContent = '';
@@ -356,16 +399,8 @@ async function play() {
       statusEl.textContent = 'La partida está cambiando de anfitrión. Prueba otra vez en un momento.';
       return;
     }
-    playerId = res.id;
-    myName = res.name || name;
     worldSize = res.world || worldSize;
-    view.clear();
-    state = null;
-    cam.ready = false;
-    overlay.classList.add('hidden');
-    document.body.classList.add('playing');
-    running = true;
-    netLoop();
+    startPlaying(res.id, res.name || name);
   } catch (_) {
     statusEl.textContent = 'El programa de Maggar.io no responde.';
   } finally {
@@ -439,6 +474,7 @@ function updatePause(p) {
 
 function showMenu(death, message) {
   running = false;
+  forgetPlaying();
   ejectHeld = false;
   updatePause(null);
   $('net-banner').classList.add('hidden');
@@ -463,9 +499,37 @@ function showMenu(death, message) {
 window.addEventListener('beforeunload', () => {
   if (!navigator.sendBeacon) return;
   const send = obj => navigator.sendBeacon('/api', new Blob([JSON.stringify(obj)], { type: 'application/json' }));
-  if (playerId) send({ type: 'leave', id: playerId });
+  // No se manda «leave»: al cerrar o recargar, el jugador se queda dormido unos minutos por si
+  // vuelve (p. ej. tras actualizarse). Para irse del todo está «Salir de la partida».
   send({ type: 'closing' });
 });
+
+// ───────── Partida guardada y ranking histórico ─────────
+$('btn-resume').addEventListener('click', async () => {
+  $('btn-resume').disabled = true;
+  statusEl.textContent = 'Volviendo a la partida…';
+  try { await api({ type: 'resume' }); } catch (_) { /* se verá en la sala */ }
+  setTimeout(() => { $('btn-resume').disabled = false; statusEl.textContent = ''; refreshLobby(); }, 1500);
+});
+
+let rankKey = '';
+function renderRanking(rows) {
+  const key = JSON.stringify(rows);
+  if (key === rankKey) return;
+  rankKey = key;
+  $('ranking').classList.toggle('hidden', !rows.length);
+  const list = $('rank-list');
+  list.replaceChildren(...rows.map(r => {
+    const li = document.createElement('li');
+    const name = document.createElement('span'); name.className = 'name'; name.textContent = r.name;
+    const best = document.createElement('span'); best.className = 'score'; best.textContent = r.best;
+    const extra = document.createElement('small');
+    const played = r.minutes >= 60 ? `${Math.floor(r.minutes / 60)} h ${r.minutes % 60} min` : `${r.minutes} min`;
+    extra.textContent = `${r.eaten} comidos · ${played} · ${r.lives} ${r.lives === 1 ? 'vida' : 'vidas'}`;
+    li.append(name, best, extra);
+    return li;
+  }));
+}
 
 // ───────── Clasificación (sin innerHTML: los nombres no pueden inyectar HTML) ─────────
 function lbRow(pos, name, score, isMe) {
@@ -483,7 +547,7 @@ function updateLeaderboard(lb, rank, myMass) {
   if (key === lbKey) return;
   lbKey = key;
   lbList.replaceChildren();
-  lb.forEach((p, i) => lbList.append(lbRow(i + 1, p.n, p.m, p.id === playerId)));
+  lb.forEach((p, i) => lbList.append(lbRow(i + 1, p.a ? p.n + ' 💤' : p.n, p.m, p.id === playerId)));
   if (rank > lb.length) {
     const sep = document.createElement('li');
     sep.className = 'sep';
@@ -682,6 +746,21 @@ function drawVirus(v) {
 
 function drawCell(c) {
   const { x, y, r } = c.v;
+  if (c.away) ctx.globalAlpha = 0.35;       // jugador ausente (su equipo se está reiniciando)
+  drawCellBody(c, x, y, r);
+  ctx.globalAlpha = 1;
+  if (c.shield) {                           // recién aparecido: no se le puede comer
+    ctx.beginPath();
+    ctx.arc(x, y, r + Math.max(4, r * 0.12), 0, TAU);
+    ctx.setLineDash([10, 8]);
+    ctx.lineWidth = Math.max(2, r * 0.05);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function drawCellBody(c, x, y, r) {
   ctx.beginPath();
   ctx.arc(x, y, r, 0, TAU);
   ctx.fillStyle = c.fill;
@@ -772,7 +851,8 @@ function draw(dt) {
   for (const p of state.players) {
     const fill = p.c, stroke = shade(p.c), mine = p.id === playerId;
     for (const [id, x, y, r] of p.cells) {
-      cells.push({ v: ent(id, x, y, r, k, seen), fill, stroke, name: p.n, mine });
+      cells.push({ v: ent(id, x, y, r, k, seen), fill, stroke, mine,
+                   name: p.a ? p.n + ' 💤' : p.n, away: !!p.a, shield: !!p.s });
     }
   }
   const viruses = state.viruses.map(([id, x, y, r]) => ({ virus: true, v: ent(id, x, y, r, k, seen) }));

@@ -357,6 +357,16 @@ body.paused #game-canvas { filter: saturate(0.4) brightness(0.75); }
 .update-box span { flex: 1; }
 .update-box .btn-small:disabled { opacity: 0.5; cursor: wait; }
 
+.ranking { margin-top: 0.8rem; text-align: left; font-size: 0.88rem; }
+.ranking summary { cursor: pointer; color: var(--aqua); font-weight: 700; }
+.ranking ol { margin: 0.5rem 0 0 1.4rem; }
+.ranking li { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; padding: 0.25rem 0; }
+.ranking li + li { border-top: 1px solid var(--line); }
+.ranking .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ranking .score { font-variant-numeric: tabular-nums; font-weight: 700; }
+.ranking small { grid-column: 1 / -1; color: var(--muted); font-size: 0.75rem; }
+#saved-box { margin: 0 0 0.9rem; }
+
 .game-line { margin-bottom: 0.4rem; color: var(--text); font-size: 0.95rem; }
 .row-links { display: flex; justify-content: space-between; margin-top: 0.3rem; }
 .me-addr { margin-top: 0.4rem; font-size: 0.72rem; color: var(--muted); opacity: 0.8; }

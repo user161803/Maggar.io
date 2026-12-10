@@ -99,6 +99,10 @@ class SysadminTest(unittest.TestCase):
         self.assertIn("Ya no hay ninguna partida", con.run_line("use"))
         self.assertIn("Comando desconocido", con.run_line("blah"))
         self.assertIn("Error: No veo ninguna partida", con.run_line("game nada list"))
+        api(C, type="join", name="Carla", color="#123456")
+        self.assertIn("Carla", wait_for(lambda: "Carla" in con.run_line("ranking") and con.run_line("ranking"), 10))
+        self.assertEqual(con.run_line("ranking reset").count("ranking reset"), 3)
+        self.assertNotIn("Carla", con.run_line("ranking"))
 
         # Reglas en caliente con la clave de fábrica
         self.assertIn("speed = 900", net.admin(g, "rule speed 900"))

@@ -131,7 +131,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertIn("sustituye a la versión 1.0.0", res.stdout)
         self.assertEqual(version_of(os.path.join(app, "maggar.py")), self.current)
         expected = {"maggar.py", "node.py", "adminkey.py", "updater.py", "sysadmin.py", "sysconsole.py",
-                    "sysadmin_keys.txt", "server.py", "web"}
+                    "sysadmin_keys.txt", "ranking.py", "server.py", "web"}
         self.assertEqual(set(os.listdir(app)) - {"__pycache__"}, expected)        # nada viejo suelto
         self.assertEqual(set(os.listdir(os.path.join(app, "web"))), {"index.html", "script.js", "styles.css", "icon.svg"})
         self.assertEqual(set(os.listdir(app + ".prev")) - {"__pycache__"}, v1_files - {"__pycache__"})

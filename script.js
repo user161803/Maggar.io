@@ -262,7 +262,7 @@ function updateLeaderboard(lb, rank, myMass) {
   if (key === lbKey) return;
   lbKey = key;
   lbList.replaceChildren();
-  lb.forEach((p, i) => lbList.append(lbRow(i + 1, p.n, p.m, p.id === playerId)));
+  lb.forEach((p, i) => lbList.append(lbRow(i + 1, p.a ? p.n + ' 💤' : p.n, p.m, p.id === playerId)));
   if (rank > lb.length) {
     const sep = document.createElement('li');
     sep.className = 'sep';
@@ -367,6 +367,21 @@ function drawVirus(v) {
 
 function drawCell(c) {
   const { x, y, r } = c.v;
+  if (c.away) ctx.globalAlpha = 0.35;       // jugador ausente (su equipo se está reiniciando)
+  drawCellBody(c, x, y, r);
+  ctx.globalAlpha = 1;
+  if (c.shield) {                           // recién aparecido: no se le puede comer
+    ctx.beginPath();
+    ctx.arc(x, y, r + Math.max(4, r * 0.12), 0, TAU);
+    ctx.setLineDash([10, 8]);
+    ctx.lineWidth = Math.max(2, r * 0.05);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function drawCellBody(c, x, y, r) {
   ctx.beginPath();
   ctx.arc(x, y, r, 0, TAU);
   ctx.fillStyle = c.fill;
@@ -457,7 +472,8 @@ function draw(dt) {
   for (const p of state.players) {
     const fill = p.c, stroke = shade(p.c), mine = p.id === playerId;
     for (const [id, x, y, r] of p.cells) {
-      cells.push({ v: ent(id, x, y, r, k, seen), fill, stroke, name: p.n, mine });
+      cells.push({ v: ent(id, x, y, r, k, seen), fill, stroke, mine,
+                   name: p.a ? p.n + ' 💤' : p.n, away: !!p.a, shield: !!p.s });
     }
   }
   const viruses = state.viruses.map(([id, x, y, r]) => ({ virus: true, v: ent(id, x, y, r, k, seen) }));

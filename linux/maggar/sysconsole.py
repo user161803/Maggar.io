@@ -40,6 +40,8 @@ Consola de sysadmin de la red (escribe los nombres con espacios entre comillas):
     all <comando>                 Un comando en TODAS las partidas (all pause 5m cenamos,
                                   all notice "Recogemos en 5 minutos", all rule speed 800)
     end <partida|all> [motivo]    Terminar la partida (o todas) para todos
+    ranking                       Ranking histórico de la red (dura entre sesiones)
+    ranking reset                 Borrarlo en todos los equipos
     merge <partida1> <partida2> [nombre]
                                   Juntar: los jugadores y equipos de partida2 pasan a partida1
                                   con su masa; partida2 desaparece. Con nombre, la renombra.
@@ -72,7 +74,7 @@ P2P (app de Linux):
 """.rstrip("\n")
 
 SYS_COMMANDS = ("help", "games", "nodes", "find", "unlock", "lock", "login", "keys", "use", "game", "all", "end",
-                "merge", "split", "node", "quit", "exit")
+                "merge", "split", "node", "ranking", "quit", "exit")
 GAME_COMMANDS = tuple(sorted(set(game.COMMANDS) | {"peers", "notice", "adminpass"}))
 NODE_ACTIONS = ("status", "nocreate", "create", "nojoin", "join", "leave", "notice", "update")
 
@@ -520,6 +522,43 @@ class Console:
         if mine and mine not in fps:
             rows.append(f"{mine + ' (la tuya)':<22} 0 de {len(nodes):<6} todos: añádela con «keys add» desde una clave que valga")
         return "\n".join(rows)
+
+    def cmd_ranking(self, args, line):
+        if self.current and not args:
+            return self.game_line(self.pick_game(self.current), "ranking")
+        self.need_factory("El ranking de la red")
+        nodes = [n for n in self.net.node_list() if not n.get("old")]
+        if not nodes:
+            raise ConsoleError("No se ve ningún equipo en la red.")
+        if args and args[0].lower() == "reset":
+            if not self.confirm("¿Borrar el ranking histórico en todos los equipos de la red?"):
+                return "Cancelado."
+            gens = []
+            for n in nodes:
+                try:
+                    res = self.net.node_request(n, {"op": "ranking", "n": 1})
+                    gens.append(int(res.get("data", {}).get("gen", 0)))
+                except (SysError, ValueError):
+                    pass
+            gen = max(gens, default=0) + 1
+            out = []
+            for n in nodes:
+                try:
+                    out.append(self.net.node_request(n, {"op": "rankreset", "gen": gen}).get("out", ""))
+                except SysError as e:
+                    out.append(f"Error: {e}")
+            out.append("Los equipos que ahora estén apagados lo borrarán al jugar con cualquiera de estos.")
+            return "\n".join(out)
+        # El de cualquier equipo vale (se van juntando al jugar); se pide al que más tenga
+        best = ""
+        for n in nodes:
+            try:
+                text = self.net.node_request(n, {"op": "ranking", "n": 20}).get("out", "")
+            except SysError:
+                continue
+            if text.count("\n") > best.count("\n"):
+                best = text
+        return best or "El ranking está vacío."
 
     def cmd_node(self, args, line):
         if len(args) < 2 or args[1].lower() not in NODE_ACTIONS:

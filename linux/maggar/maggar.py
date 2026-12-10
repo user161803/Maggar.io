@@ -22,7 +22,7 @@ import threading
 import time
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 
 def data_dir(override=None):
@@ -219,6 +219,11 @@ def run_app(args):
     print(f"  Este equipo en la red:  {nodemod.lan_ip()}:{node.p2p_port}  (los demás pueden «conectar por IP» con esto)")
     print(f"  Datos: {os.environ['MAGGAR_DATA_DIR']}")
 
+    saved = node.resume_info()
+    if saved and saved["age"] < nodemod.RESUME_AUTO:
+        # Se cerró hace poco (p. ej. para actualizarse): volver a la partida sin preguntar
+        print(f"Volviendo a la partida «{saved['name']}»…")
+        threading.Thread(target=node.resume, daemon=True).start()
     if not args.no_update:
         upd.start_background()
     if not args.no_window and not args.keep_window:

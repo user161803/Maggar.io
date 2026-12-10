@@ -47,7 +47,32 @@ La app se actualiza sola (ver [Actualizaciones automáticas](#actualizaciones-au
 
 Los controles son los de siempre: ratón para moverte, <kbd>Espacio</kbd> para dividirte, <kbd>W</kbd> para soltar masa y la rueda para el zoom.
 
-Al cerrar la ventana se cierra el programa. Si eras el anfitrión, otro equipo sigue con la partida.
+### Cerrar la app no corta la partida
+
+Al cerrar la ventana se cierra el programa, también cuando se reinicia para actualizarse. Aun así, la partida sigue y se puede retomar:
+
+- **Si eras el anfitrión**, otro equipo sigue con la partida.
+- **Tus jugadores no desaparecen:** se quedan dormidos (translúcidos, con 💤) hasta 3 minutos. Mientras tanto, ni comen ni se les puede comer.
+- **Si vuelves a abrir la app dentro de esos 3 minutos**, vuelve sola a la partida. En la ventana sale **Seguir jugando como …**, y sigues con la misma masa. Tras actualizarse, la ventana continúa sola.
+- **Si eras el único equipo de la partida**, la app la va guardando cada pocos segundos y la reanuda desde ahí, con los bots incluidos.
+- **Más tarde, durante un día**, el menú ofrece **Retomar**.
+- **Para irte del todo**, sin dejar a tu jugador esperando, usa **Salir de la partida**.
+
+### Ranking histórico
+
+En el menú, **Ranking histórico** muestra a las personas con mayor masa máxima, con sus células comidas, el tiempo jugado y las vidas. Dura entre sesiones (se guarda en `~/.local/share/maggar/ranking.json`) y lo comparten todos los equipos de la red: cuando dos PCs juegan juntos, juntan sus rankings sin contar nada dos veces. Los bots no cuentan.
+
+Se ve también con el comando `ranking`. Solo el sysadmin de la red puede borrarlo, con `ranking reset` en `maggar --admin`, porque es de todos.
+
+### Contra «la singularidad»
+
+Para que un jugador no crezca tanto que ocupe el mapa y nadie pueda reaparecer:
+
+- **Tamaño máximo:** nadie puede ocupar más del 10 % del mapa (regla `max_share`). Si se pasa, pierde masa rápido hasta volver al límite.
+- **Escudo al aparecer:** durante 3 segundos (regla `spawn_shield`) no te pueden comer ni puedes comer a nadie. Se ve como un aro discontinuo.
+- **Sitio para aparecer:** se aparece en el punto más alejado de las células grandes.
+
+Las dos reglas se cambian en plena partida, por ejemplo con `rule max_share 0.2` o `rule spawn_shield 5`. También funcionan en la versión web.
 
 ## Administración
 
@@ -152,7 +177,7 @@ sysadmin> split "Todos juntos" "partida de leo1" "partida de leo2" Ana Luis @aul
 
 **Comandos de partida:** son los mismos que en la consola de `server.py` y en la de <kbd>F2</kbd>: `list`, `status`, `pause`, `resume`, `mass`, `give`, `shrink`, `kill`, `split`, `reset`, `freeze`, `god`, `speed`, `tp`, `rename`, `color`, `kick`, `ban`, `unban`, `ipban`, `ipunban`, `ipbans`, `trust`, `untrust`, `trusted`, `password`, `bots`, `brain`, `food`, `viruses`, `rules`, `rule`, `peers`, `notice` y `adminpass`. Escribe `help game` para ver cómo se usan.
 
-Las reglas que se pueden cambiar en plena partida son `world`, `speed`, `start_mass`, `eat_ratio`, `max_cells`, `min_split`, `min_eject`, `max_cell_mass`, `decay`, `eject_speed` y `virus_mass`. `rules` muestra sus valores y márgenes, y se mantienen aunque cambie el anfitrión.
+Las reglas que se pueden cambiar en plena partida son `world`, `speed`, `start_mass`, `eat_ratio`, `max_cells`, `min_split`, `min_eject`, `max_cell_mass`, `decay`, `eject_speed`, `virus_mass`, `max_share` (tamaño máximo de un jugador) y `spawn_shield` (escudo al aparecer). `rules` muestra sus valores y márgenes, y se mantienen aunque cambie el anfitrión.
 
 ### Las claves de sysadmin
 
@@ -185,6 +210,8 @@ Clave a073-96f4-1cfa-52d0 enviada a los equipos:
 | `keys add <clave pública>` | Envía una clave nueva a todos los equipos, firmada con la tuya; la aceptan al momento y la guardan |
 | `keys remove <huella>` | Retira una clave en todos los equipos (perdida o robada). Solo esa: las que se añadieron con ella siguen valiendo |
 | `keys sync` | Pasa a todos los equipos las claves añadidas o retiradas que les falten |
+
+**Ranking histórico:** `ranking` lo muestra, y `ranking reset` lo borra en todos los equipos (pide confirmación).
 
 - **Equipos que estaban apagados** o que se instalan más tarde: reciben las claves añadidas y las retiradas en cuanto juegan con cualquier equipo que ya las tenga. Cada equipo comprueba la firma antes de aceptarlas.
 - **Una clave retirada** no puede volver a añadirse ni firmar nada más.

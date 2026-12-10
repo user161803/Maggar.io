@@ -81,6 +81,12 @@ rules                    reglas del juego que se pueden cambiar en plena partida
 rule speed 800           cambiar una (velocidad, tamaño del mapa, masa inicial…)
 ```
 
+Contra «la singularidad», es decir, que un jugador crezca tanto que ocupe el mapa y nadie pueda reaparecer, hay tres medidas:
+
+- **Tamaño máximo:** nadie puede ocupar más del 10 % del mapa (`rule max_share`).
+- **Escudo al aparecer:** durante 3 segundos no te pueden comer (`rule spawn_shield`).
+- **Sitio para aparecer:** se aparece en el punto más alejado de las células grandes.
+
 `<jugador>` puede ser un nombre (vale el principio), un id de `list` o un grupo: `all`, `bots` o `humans`.
 
 ### Acceso
@@ -119,7 +125,8 @@ Se instala en `~/.local` y aparece **Maggar.io** en el menú de aplicaciones; ta
 
 1. Uno de vosotros pulsa **Crear partida** y elige una clave para entrar (opcional), una **clave de administración** y los bots.
 2. A los demás les aparece en **Partidas en tu red**. Si no aparece, pueden usar **Conectar por IP**.
-3. Al cerrar la ventana se cierra el programa. Si eras el anfitrión, otro equipo sigue con la partida.
+3. Al cerrar la app, también para actualizarse, la partida no se corta. Si eras el anfitrión, otro equipo sigue con ella. Tu jugador espera dormido hasta 3 minutos, y al volver a abrir la app sigues donde lo dejaste. Si eras el único equipo, la partida se reanuda desde la copia guardada.
+4. Un **ranking histórico** compartido por toda la red guarda las mejores marcas entre sesiones.
 
 ### Administración
 
