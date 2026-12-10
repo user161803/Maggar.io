@@ -1,8 +1,9 @@
 # Publica una versión de la app de Linux. Los equipos con la app instalada la descargan e
 # instalan solos (linux/maggar/updater.py). Formas de lanzarlo:
 #
-#   - Sola: al subir a main un cambio de VERSION en linux/maggar/maggar.py. Si esa versión
-#     ya está publicada, no hace nada.
+#   - Sola: con cada cambio de la app que llega a main. Publica la versión que diga VERSION en
+#     linux/maggar/maggar.py si aún no está publicada (también si un intento anterior falló y
+#     se arregló después); si ya lo está, no hace nada.
 #   - Desde la web, sin git: pestaña Actions → «Publicar versión» → Run workflow (rama main).
 #     Publica la versión que diga VERSION en linux/maggar/maggar.py.
 #   - Subiendo una etiqueta vX.Y.Z (lo hace linux/release.sh).
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["linux/maggar/maggar.py"]
+    paths: ["linux/**", "server.py", ".github/workflows/release.yml"]
     tags: ["v*.*.*"]
   release:
     types: [published]
@@ -66,7 +67,7 @@ jobs:
         run: |
           if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -q SHA256SUMS; then
             if [ "$EVENT" = "push" ]; then
-              echo "La versión $TAG ya está publicada: este cambio no sube VERSION, no hay nada que publicar."
+              echo "La versión $TAG ya está publicada: no hay nada que publicar."
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
