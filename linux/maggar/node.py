@@ -340,6 +340,7 @@ class Node:
         self.node_id = stable_node_id()          # fijo entre reinicios (para el ranking)
         self.ranking = rankmod.Ranking(_data_path("ranking.json"), self.node_id)
         self.saved_session = load_session()      # partida guardada al cerrar (para retomarla)
+        self.session_lock = threading.Lock()     # que dos guardados no se pisen
         self.notice_for = 6.0
         self.started = time.time()
         self.policy = load_policy()       # lo que el sysadmin permite hacer a este equipo
@@ -608,9 +609,6 @@ class Node:
         Con away > 0 (se cierra la app, p. ej. para actualizarla) los jugadores de este equipo
         no se van: se quedan dormidos ese tiempo esperando a que vuelva. Sin away, se borra la
         partida guardada: el usuario ha decidido salir."""
-        if not away:
-            forget_session()
-            self.saved_session = None
         with self.lock:
             role = self.role
             self.role = "idle"
@@ -618,6 +616,12 @@ class Node:
             conn, self.leader_conn = self.leader_conn, None
             followers = list(self.followers.values())
             self.followers.clear()
+        if not away:
+            # Después de dejar el papel (así ningún guardado nuevo empieza) y esperando al que
+            # estuviera a medias: si no, podría volver a escribir la partida recién borrada.
+            with self.session_lock:
+                forget_session()
+                self.saved_session = None
         if role == "leader" and followers:
             with game.lock:
                 for pid in [pid for pid, p in game.players.items() if p.get("peer") == self.peer]:
@@ -669,6 +673,11 @@ class Node:
 
     # ───── Partida guardada (para retomarla al volver a abrir la app) ─────
     def save_session(self):
+        # El guardado de cada 5 s y el de al cerrar pueden coincidir: uno detrás de otro
+        with self.session_lock:
+            self._save_session()
+
+    def _save_session(self):
         with self.lock:
             if self.config is None or self.role not in ("leader", "follower", "connecting"):
                 return
