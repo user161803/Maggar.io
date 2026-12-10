@@ -123,6 +123,11 @@ class Network:
             def ask(ip=ip, port=port):
                 try:
                     self._saw(self.sysinfo(ip, port), ip)
+                except ConnectionRefusedError:
+                    # Ese equipo ya no está (p. ej. el anfitrión que se acaba de ir): olvidarlo
+                    with self.lock:
+                        for peer in [p for p, n in self.nodes.items() if (n["ip"], n["port"]) == (ip, port)]:
+                            del self.nodes[peer]
                 except (OSError, ValueError, ConnectionError, SysError):
                     pass
             t = threading.Thread(target=ask, daemon=True)

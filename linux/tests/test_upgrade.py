@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -173,7 +174,8 @@ class UpgradeTest(unittest.TestCase):
         H = {n: ports[n][0] for n in ports}
 
         # La 1.0 crea la partida y las nuevas se unen
-        api(H["old"], type="create", name="Mixta", password="", adminPassword="secreta1", ia=0, classic=1)
+        # Sin bots: la 1.0 no tiene escudo al aparecer y un bot podría comerse al jugador nuevo
+        api(H["old"], type="create", name="Mixta", password="", adminPassword="secreta1", ia=0, classic=0)
         gid = wait_for(lambda: api(H["new"], type="lobby")["games"])[0]["gid"]
         self.assertEqual(api(H["new"], type="enter", gid=gid, password=""), {"ok": True})
         wait_for(lambda: api(H["new2"], type="lobby")["games"])
@@ -181,6 +183,19 @@ class UpgradeTest(unittest.TestCase):
         pid = api(H["new"], type="join", name="Nuevo", color="#ff0000")["id"]
         self.assertIn("players", wait_for(lambda: api(H["new"], type="update", id=pid, tx=1, ty=1).get("players") and
                                           api(H["new"], type="update", id=pid, tx=1, ty=1)))
+        # Su ventana sigue mandando movimientos durante toda la prueba (si no, la 1.0 lo
+        # borraría a los 6 s sin señales mientras se hacen las comprobaciones del sysadmin)
+        stop = threading.Event()
+
+        def keep_playing():
+            while not stop.is_set():
+                try:
+                    api(H["new"], type="update", id=pid, tx=1, ty=1)
+                except OSError:
+                    pass
+                time.sleep(0.2)
+        threading.Thread(target=keep_playing, daemon=True).start()
+        self.addCleanup(stop.set)
 
         # El sysadmin ve la partida 1.0 pero no intenta manejarla
         net = sysadmin.Network([("127.0.0.1", ports[n][1]) for n in ports])
@@ -193,9 +208,8 @@ class UpgradeTest(unittest.TestCase):
         time.sleep(1.5)
         procs["old"].kill()
         wait_for(lambda: api(H["new"], type="lobby")["role"] == "leader", 15)
-        for _ in range(5):
-            res = api(H["new"], type="update", id=pid, tx=1, ty=1)
-            time.sleep(0.2)
+        res = wait_for(lambda: (lambda r: r if r.get("players") else None)(
+            api(H["new"], type="update", id=pid, tx=1, ty=1)), 10)
         self.assertIn("players", res)
 
         # Ahora una partida nueva con un equipo 1.0 dentro: no se separa, y al terminarla

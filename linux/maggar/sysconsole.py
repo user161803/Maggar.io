@@ -303,11 +303,17 @@ class Console:
             raise ConsoleError("Uso: login <partida>")
         g = self.pick_game(" ".join(args))
         password = self.ask_password(f"Clave de admin de «{g['name']}»: ")
-        try:
-            self.net.unlock_game(g, password)
-        except (OSError, ValueError) as e:
-            raise ConsoleError(str(e))
-        return f"Puedes administrar «{g['name']}» con su clave de admin."
+        for attempt in range(2):
+            try:
+                self.net.unlock_game(g, password)
+                return f"Puedes administrar «{g['name']}» con su clave de admin."
+            except (OSError, ConnectionError) as e:
+                if attempt:
+                    raise ConsoleError(f"No responde el anfitrión de «{g['name']}» ({e}).")
+                self.net.refresh()           # quizá acaba de cambiar de anfitrión
+                g = self.pick_game(g["gid"])
+            except ValueError as e:
+                raise ConsoleError(str(e))
 
     def cmd_use(self, args, line):
         if not args or args[0].lower() in ("none", "-"):
