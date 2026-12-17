@@ -114,7 +114,7 @@ function savePrefs() {
 // por window.MaggarNative (una llamada síncrona que devuelve JSON).
 const NATIVE = typeof window.MaggarNative === 'object' && window.MaggarNative !== null;
 const TOUCH = NATIVE || 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-const SLOW_OPS = new Set(['create', 'adminLogin', 'admin']);   // comprueban la clave: tardan un poco
+const SLOW_OPS = new Set(['create', 'adminLogin', 'admin', 'join']);   // comprueban la clave: tardan un poco
 
 async function api(payload) {
   if (NATIVE) {
@@ -198,7 +198,9 @@ function renderLobby(l) {
     const name = document.createElement('strong');
     name.textContent = (g.pw ? '🔒 ' : '') + g.name;
     const meta = document.createElement('small');
-    meta.textContent = `${g.host} · ${plural(g.humans, 'jugador', 'jugadores')} · ${plural(g.bots, 'bot', 'bots')}`;
+    meta.textContent = g.humans == null
+      ? `Anfitrión: ${g.host} · cerca`
+      : `${g.host} · ${plural(g.humans, 'jugador', 'jugadores')} · ${plural(g.bots, 'bot', 'bots')}`;
     info.append(name, meta);
     const actions = document.createElement('div');
     actions.className = 'g-actions';
@@ -219,9 +221,18 @@ function renderLobby(l) {
   if (!items.length) {
     const li = document.createElement('li');
     li.className = 'empty';
-    li.textContent = l.mobile
-      ? 'Las partidas con otros móviles (por Bluetooth) llegarán pronto. De momento, crea una y juega contra los bots.'
-      : 'Buscando partidas… Si no aparece ninguna, crea una.';
+    const net = l.net || { ok: true };
+    li.textContent = !l.mobile ? 'Buscando partidas… Si no aparece ninguna, crea una.'
+      : net.ok ? 'Buscando partidas cerca (Bluetooth)… Si no aparece ninguna, crea una: los demás la verán.'
+      : net.reason;
+    if (l.mobile && !net.ok && (net.fix === 'permission' || net.fix === 'retry')) {
+      const fix = document.createElement('button');
+      fix.type = 'button';
+      fix.className = 'btn-small';
+      fix.textContent = net.fix === 'permission' ? 'Dar permiso' : 'Reintentar';
+      fix.addEventListener('click', () => api({ type: 'permissions' }));
+      li.append(' ', fix);
+    }
     items.push(li);
   }
   const key = JSON.stringify(l.games);
@@ -295,7 +306,12 @@ async function enter(g, password = '', spectate = false) {
   busy = true;
   statusEl.textContent = 'Conectando…';
   try {
-    const res = await api({ type: 'enter', gid: g.gid, password });
+    let res = await api({ type: 'enter', gid: g.gid, password });
+    // En el móvil, conectar por Bluetooth tarda unos segundos: se pregunta hasta que acaba
+    while (res.pending) {
+      await sleep(300);
+      res = await api({ type: 'enterStatus' });
+    }
     if (res.error) { statusEl.textContent = enterError(res); return; }
     statusEl.textContent = '';
     pendingGid = null;
@@ -743,24 +759,71 @@ $('btn-admin').addEventListener('click', openAdmin);
 // ───────── Controles ─────────
 window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 
-// Pantalla táctil: un dedo guía la célula; dos dedos, zoom
+// Pantalla táctil: joystick flotante para la dirección (aparece donde pones el dedo);
+// con dos dedos, zoom. Los botones ÷ y W van aparte, así que se pueden usar a la vez.
+const JOY_R = 56;                     // radio por el que se mueve el mando
+const JOY_DEAD = 6;                   // zona muerta: con el dedo quieto en el centro, la célula se para
+const joyEl = $('joystick');
+const knobEl = $('joy-knob');
+let joy = null;                       // { id, x, y } del dedo que lleva el joystick
 let pinch = null;
-function touchDist(a, b) { return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); }
-function onTouch(e) {
-  if (e.touches.length >= 2) {
-    const d = touchDist(e.touches[0], e.touches[1]);
-    if (!pinch) pinch = { d, zoom: userZoom };
-    else userZoom = Math.min(1.8, Math.max(0.45, pinch.zoom * d / Math.max(1, pinch.d)));
-  } else {
-    pinch = null;
-    const t = e.touches[0];
-    if (t) { mouse.x = t.clientX; mouse.y = t.clientY; }
-  }
-  e.preventDefault();
+
+function joyPlace(x, y) { joyEl.style.left = x + 'px'; joyEl.style.top = y + 'px'; }
+function joyRest() {
+  joy = null;
+  joyEl.classList.remove('active');
+  knobEl.style.transform = '';
+  joyPlace(28 + JOY_R, H - 120 - JOY_R);   // en reposo, encima del marcador de masa
+  mouse = { x: W / 2, y: H / 2 };          // soltar el joystick = pararse
 }
-canvas.addEventListener('touchstart', onTouch, { passive: false });
-canvas.addEventListener('touchmove', onTouch, { passive: false });
-canvas.addEventListener('touchend', e => { if (e.touches.length < 2) pinch = null; });
+function joyMove(px, py) {
+  let dx = px - joy.x, dy = py - joy.y;
+  const d = Math.hypot(dx, dy);
+  if (d > JOY_R) { dx *= JOY_R / d; dy *= JOY_R / d; }
+  knobEl.style.transform = `translate(${dx}px, ${dy}px)`;
+  if (d < JOY_DEAD) { mouse = { x: W / 2, y: H / 2 }; return; }
+  // El objetivo va en esa dirección; cuanto más lejos el mando, más lejos el objetivo
+  const dc = Math.min(d, JOY_R);
+  const reach = Math.min(W, H) * 0.45 * dc / JOY_R;
+  mouse = { x: W / 2 + dx / dc * reach, y: H / 2 + dy / dc * reach };
+}
+function touchDist(a, b) { return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); }
+function findTouch(list, id) { for (const t of list) if (t.identifier === id) return t; return null; }
+
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (e.touches.length >= 2) {                // segundo dedo: zoom (el joystick se suelta)
+    pinch = { d: touchDist(e.touches[0], e.touches[1]), zoom: userZoom };
+    if (joy) joyRest();
+    return;
+  }
+  const t = e.changedTouches[0];
+  if (!t || spectating || !running) return;
+  const x = Math.min(Math.max(t.clientX, JOY_R + 8), W - JOY_R - 8);
+  const y = Math.min(Math.max(t.clientY, JOY_R + 8), H - JOY_R - 8);
+  joy = { id: t.identifier, x, y };
+  joyPlace(x, y);
+  joyEl.classList.add('active');
+  joyMove(t.clientX, t.clientY);
+}, { passive: false });
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (pinch && e.touches.length >= 2) {
+    const d = touchDist(e.touches[0], e.touches[1]);
+    userZoom = Math.min(1.8, Math.max(0.45, pinch.zoom * d / Math.max(1, pinch.d)));
+    return;
+  }
+  const t = joy && findTouch(e.touches, joy.id);
+  if (t) joyMove(t.clientX, t.clientY);
+}, { passive: false });
+for (const ev of ['touchend', 'touchcancel']) {
+  canvas.addEventListener(ev, e => {
+    if (e.touches.length < 2) pinch = null;
+    if (joy && findTouch(e.changedTouches, joy.id)) joyRest();
+  });
+}
+window.addEventListener('resize', () => { if (!joy) joyRest(); });
+joyRest();
 
 if (TOUCH) document.body.classList.add('touch');
 if (NATIVE) document.body.classList.add('native');

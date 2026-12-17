@@ -23,8 +23,7 @@ class Admin(private val g: Game, private val hooks: Hooks) {
         const val DEFAULT_PAUSE_REASON = "El administrador ha pausado la partida."
         const val DEFAULT_KICK_REASON = "Te ha expulsado el administrador."
         const val DEFAULT_BAN_REASON = "Este nombre tiene prohibida la entrada."
-        const val NO_NETWORK = "Not available in the mobile app yet: in this version you play on one phone, " +
-            "so there are no other devices or IPs to manage. It will come with Bluetooth games."
+        const val NO_NETWORK = "Not available on phones: Bluetooth games have no IPs. Use kick or ban with the player's name."
 
         val HELP = """
 Admin commands (put names with spaces in quotes):
@@ -70,7 +69,8 @@ Admin commands (put names with spaces in quotes):
 an id from "list", or a group: all, bots, humans.
 
 Mobile app:
-  notice <text>                 Show a message on the screen
+  peers                         Phones in the game, and which one is the host
+  notice <text>                 Show a message to every player in the game
   ranking                       All-time ranking (kept between sessions)
   adminpass <new password>      Change the admin password
         """.trim('\n')
@@ -215,7 +215,8 @@ Mobile app:
                 "unban" -> { need(args, 1, "unban <name>")
                     if (g.banned.remove(args[0].trim().lowercase()) == null) throw AdminError("\"${args[0]}\" was not banned.")
                     "\"${args[0]}\" can join again." }
-                "password", "ipban", "ipunban", "ipbans", "trust", "untrust", "trusted", "peers" -> NO_NETWORK
+                "ipban", "ipunban", "ipbans", "trust", "untrust", "trusted" -> NO_NETWORK
+                "password" -> "On phones the join password is chosen when the game is created and can't be shown or changed afterwards."
                 "bots" -> bots(args)
                 "brain" -> when (args.firstOrNull()?.lowercase() ?: "") {
                     "" -> g.brain.summary()

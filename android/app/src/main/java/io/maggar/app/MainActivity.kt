@@ -2,9 +2,11 @@ package io.maggar.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -32,7 +34,9 @@ class MainActivity : Activity() {
         // El juego sigue vivo aunque la actividad se recree (p. ej. al cambiar el tema del sistema)
         @Volatile private var host: Host? = null
         @Volatile private var loop: Thread? = null
-        @Volatile var running = true
+        @Volatile private var current: MainActivity? = null
+        @Volatile private var serviceOn = false
+        private var askedPermissions = false
     }
 
     private lateinit var web: WebView
@@ -49,18 +53,26 @@ class MainActivity : Activity() {
         override fun rename(from: String, to: String) { File(dir, from).renameTo(File(dir, to)) }
     }
 
+    /** El nombre del móvil (el que se ve en Bluetooth), para que los demás sepan quién es el anfitrión. */
+    private fun deviceName(): String =
+        (try { Settings.Global.getString(contentResolver, "device_name") } catch (_: Exception) { null })
+            ?.takeIf { it.isNotBlank() }?.take(20) ?: Build.MODEL.take(20)
+
     private fun startEngine(): Host {
         host?.let { return it }
+        val app = applicationContext
         val version = packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
-        val h = Host(FileStorage(filesDir), version)
+        val h = Host(FileStorage(filesDir), version, deviceName(), NearbyTransport(app),
+                     askPermissions = { current?.let { a -> a.runOnUiThread { a.askPermissions(true) } } })
         host = h
         loop = Thread({
             val dt = 1_000_000_000L / 30
             var next = System.nanoTime()
+            var n = 0L
             while (true) {
-                if (running) {
-                    try { h.tick() } catch (e: Exception) { e.printStackTrace() }
-                }
+                try { h.tick() } catch (e: Exception) { e.printStackTrace() }
+                if (++n % 30 == 0L) syncService(app, h)
+
                 next += dt
                 val wait = next - System.nanoTime()
                 if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
@@ -68,6 +80,43 @@ class MainActivity : Activity() {
             }
         }, "maggar-game").apply { isDaemon = true; start() }
         return h
+    }
+
+    /** Servicio en primer plano mientras haya partida con red (ver GameService). */
+    private fun syncService(app: android.content.Context, h: Host) {
+        val want = h.role != "idle" && h.networked()
+        if (want == serviceOn) return
+        try {
+            val i = Intent(app, GameService::class.java)
+            if (want) {
+                i.putExtra("text", if (h.role == "leader") "Eres el anfitrión de una partida" else "Partida en curso con otros móviles")
+                if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(i) else app.startService(i)
+            } else app.stopService(i)
+            serviceOn = want
+        } catch (e: Exception) {
+            e.printStackTrace()          // p. ej. Android no deja arrancarlo desde segundo plano: se reintentará
+        }
+    }
+
+    /** Pide los permisos para buscar móviles cerca. Si ya se negaron para siempre, abre los ajustes de la app. */
+    fun askPermissions(fromButton: Boolean) {
+        val nt = NearbyTransport(applicationContext)
+        val missing = nt.missingPermissions().toMutableList()
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && !askedPermissions)
+            missing.add(android.Manifest.permission.POST_NOTIFICATIONS)
+        if (missing.isEmpty()) return
+        val blocked = askedPermissions && missing.none { shouldShowRequestPermissionRationale(it) }
+        if (fromButton && blocked) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            return
+        }
+        askedPermissions = true
+        requestPermissions(missing.toTypedArray(), 1)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        host?.netChanged()
     }
 
     /** Lo que la página llama: MaggarNative.call('{"type":"lobby"}') → JSON. */
@@ -84,6 +133,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        current = this
         val h = startEngine()
 
         val assets = WebViewAssetLoader.Builder()
@@ -113,6 +163,7 @@ class MainActivity : Activity() {
         immersive()
         if (savedInstanceState != null) web.restoreState(savedInstanceState)
         if (web.url == null) web.loadUrl(START)
+        if (savedInstanceState == null) askPermissions(false)
     }
 
     @Suppress("DEPRECATION")
@@ -139,17 +190,20 @@ class MainActivity : Activity() {
         web.saveState(outState)
     }
 
-    // En segundo plano la partida se queda quieta (es de un solo móvil) y se guarda lo aprendido
+    // En segundo plano: una partida sin nadie más se queda quieta; con otros móviles sigue (tus
+    // jugadores quedan «ausentes» unos minutos). Y se guarda lo aprendido.
     override fun onPause() {
         super.onPause()
-        running = false
+        host?.setForeground(false)
         web.onPause()
         Thread { host?.flush() }.start()
     }
 
     override fun onResume() {
         super.onResume()
-        running = true
+        current = this
+        host?.setForeground(true)
+        host?.netChanged()             // por si ha encendido el Bluetooth o dado permisos en los ajustes
         web.onResume()
     }
 
@@ -162,7 +216,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) host?.flush()
+        if (isFinishing) Thread { host?.leaveGame() }.start()     // al cerrar la app, otro móvil sigue la partida
+        if (current === this) current = null
         web.destroy()
         super.onDestroy()
     }

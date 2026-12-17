@@ -4,11 +4,22 @@ App nativa con el mismo juego que la versión de ordenador. Está en pruebas.
 
 ## Fases
 
-1. **Fase 1 (esta):** el juego completo en un solo móvil: motor, bots clásicos y de IA (aprenden y guardan lo aprendido), consola de administración con clave, modo espectador y ranking histórico. Sin red.
-2. **Fase 2:** partidas entre varios móviles por Bluetooth y Wi‑Fi directo con [Nearby Connections](https://developers.google.com/nearby/connections/overview) de Google, sin router ni internet. Un móvil hace de anfitrión y, si se va, otro toma el relevo, como en la app de Linux.
-3. **Fase 3:** pulir (notificaciones, iconos, ajustes) y, si se quiere, publicar en Google Play.
+1. **Fase 1 (hecha, v0.1):** el juego completo en un solo móvil: motor, bots clásicos y de IA (aprenden y guardan lo aprendido), consola de administración con clave, modo espectador y ranking histórico.
+2. **Fase 2 (hecha, v0.2):** partidas entre varios móviles por Bluetooth y Wi‑Fi directo con [Nearby Connections](https://developers.google.com/nearby/connections/overview) de Google, sin router ni internet. Un móvil hace de anfitrión y, si se va o se apaga, otro toma el relevo. Joystick para moverse.
+3. **Fase 3:** pulir (ajustes, sonido…), jugar móviles con ordenadores y, si se quiere, publicar en Google Play.
 
-Para la fase 2 los móviles necesitarán Android 7.0+, servicios de Google Play, Bluetooth y Wi‑Fi encendidos y el permiso de «Dispositivos cercanos» (o ubicación en Android 7–11).
+### Qué necesitan los móviles
+
+Android 7.0 o superior, servicios de Google Play, Bluetooth encendido (y mejor también el Wi‑Fi, aunque no esté conectado a ninguna red) y el permiso de «Dispositivos cercanos» (en Android 7–11 se llama «Ubicación»). Todos con la misma versión de la app. Como mucho 8 móviles por partida.
+
+### Cómo funciona la red
+
+- Quien crea la partida es el **anfitrión**: hace correr el juego (bots incluidos) y la anuncia. Los demás la ven en «Partidas cerca», se conectan y le mandan hacia dónde van; él les devuelve lo que ven 15 veces por segundo (comprimido y troceado si hace falta).
+- La clave de la partida (si tiene) no viaja: el anfitrión manda un reto y el móvil responde con una prueba derivada de la clave (PBKDF2 + HMAC). Tras 5 fallos seguidos, ese móvil espera 30 s.
+- La clave de administración tampoco viaja: los comandos se firman en el móvil que los manda (Schnorr, como en Linux) y el anfitrión comprueba la firma, con un número de un solo uso para que no se puedan repetir.
+- **Relevo:** cada segundo el anfitrión manda una copia de la partida a todos. Si desaparece, el siguiente móvil (por orden de llegada) la recupera desde esa copia y se pone a anunciarla; los demás se reconectan a él y conservan sus células. Si el anfitrión sale por el menú, pasa el testigo antes de irse.
+- Mientras haya partida en red, una notificación fija («Partida en marcha») evita que Android corte la conexión al apagar la pantalla. Si el anfitrión pasa a segundo plano, la partida sigue para los demás y su célula queda quieta.
+- El comando `peers` de la consola lista los móviles conectados. Los comandos de IPs (`trust`, `ip`…) no existen en el móvil.
 
 ## Cómo está hecha
 
@@ -20,11 +31,16 @@ Para la fase 2 los móviles necesitarán Android 7.0+, servicios de Google Play,
 | `Admin.kt` | Los comandos de administración, con los mismos textos |
 | `AdminKey.kt` | La clave de administración: misma derivación (PBKDF2) y firmas Schnorr que `adminkey.py`, para que en la fase 2 móviles y ordenadores se entiendan |
 | `Ranking.kt` | El ranking histórico, mismo formato que `ranking.json` |
-| `Host.kt` | El «nodo» del móvil: responde a la ventana con la misma API que el nodo de Linux (`lobby`, `create`, `join`, `update`, `specview`, `admin`…) |
+| `Host.kt` | El «nodo» del móvil: responde a la ventana con la misma API que el nodo de Linux (`lobby`, `create`, `join`, `update`, `specview`, `admin`…) y hace de anfitrión o de invitado en la red, con el relevo |
+| `Wire.kt` | Formato de los mensajes (JSON, comprimido y troceado si es grande) y la interfaz `Transport`, para poder probar la red sin móviles |
+| `app/.../NearbyTransport.kt` | El `Transport` de verdad, con Nearby Connections (estrategia `P2P_STAR`) y los permisos según la versión de Android |
+| `app/.../GameService.kt` | El servicio en primer plano (la notificación) que mantiene viva la conexión |
 | `app/src/main/java/io/maggar/app/MainActivity.kt` | Una sola pantalla: un WebView con la interfaz y el bucle del juego a 30 Hz |
 | `../linux/maggar/web/` | La interfaz (HTML, JS y CSS), compartida con la app de Linux. Se copia a la app al compilar. En el móvil habla con el juego por `window.MaggarNative` en vez de por HTTP |
 
-Lo que guarda la app (en su carpeta privada): `bots_brain.json`, `ranking.json` y `node_id`. En segundo plano la partida se queda quieta.
+Lo que guarda la app (en su carpeta privada): `bots_brain.json`, `ranking.json` y `node_id`. Una partida de un solo móvil se queda quieta en segundo plano.
+
+Las pruebas de `NetTest.kt` simulan varios móviles con una red falsa (mensajes en orden, cortes, móviles que mueren) y comprueban la clave de la partida, la administración firmada desde un invitado, el espectador, la muerte del anfitrión y el relevo ordenado. **Aún no se ha probado con móviles de verdad.**
 
 ## Compilar
 

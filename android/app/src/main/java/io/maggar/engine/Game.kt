@@ -679,6 +679,77 @@ class Game(seed: Long = System.nanoTime()) {
         }
     }
 
+    // ───── Relevo: todo el estado de la partida, para que otro móvil la continúe ─────
+    /** El estado completo (sin los cerebros de los bots: el nuevo anfitrión les da los suyos). */
+    fun snapshot(): Map<String, Any?> {
+        fun r(d: Double) = Math.round(d * 10) / 10.0
+        return linkedMapOf(
+            "now" to now, "counter" to counter,
+            "rules" to rules.mapValues { it.value.get() },
+            "food_count" to foodCount, "virus_count" to virusCount,
+            "pause" to pauseReason?.let { linkedMapOf("reason" to it, "left" to pauseUntil?.let { u -> u - System.currentTimeMillis() / 1000.0 }) },
+            "banned" to LinkedHashMap(banned),
+            "food" to food.map { listOf(Math.round(it.x), Math.round(it.y), it.h) },
+            "viruses" to viruses.map { listOf(it.id, r(it.x), r(it.y), r(it.m), it.feeds, r(it.vx), r(it.vy), it.shooter) },
+            "ejected" to ejected.map { listOf(it.id, r(it.x), r(it.y), r(it.vx), r(it.vy), it.m, it.color, it.born, it.owner) },
+            "players" to players.values.map { p ->
+                linkedMapOf(
+                    "id" to p.id, "name" to p.name, "base" to p.baseName, "color" to p.color, "bot" to p.bot, "kind" to p.kind,
+                    "owner" to p.owner, "cells" to p.cells.map { listOf(it.id, r(it.x), r(it.y), it.m, r(it.vx), r(it.vy), it.mergeAt) },
+                    "tx" to r(p.tx), "ty" to r(p.ty), "alive" to p.alive, "born" to p.born, "max" to p.maxMass,
+                    "eaten" to p.eaten, "death" to p.death?.toMap(), "respawn" to p.respawnAt, "shield" to p.shieldUntil,
+                    "away" to p.awayUntil, "frozen" to p.frozen, "god" to p.god, "speed" to p.speedMult,
+                    "last" to listOf(r(p.lastX), r(p.lastY)))
+            })
+    }
+
+    fun restore(st: Map<String, Any?>) {
+        now = st["now"].asD() ?: 0.0
+        counter = st["counter"].asI() ?: 0
+        st["rules"].asMap()?.forEach { (k, v) -> if (k in rules) v.asD()?.let { rules[k]!!.set(it) } }
+        foodCount = st["food_count"].asI() ?: foodCount
+        virusCount = st["virus_count"].asI() ?: virusCount
+        resumeGame()
+        st["pause"].asMap()?.let { pz -> pauseGame((pz["reason"] as? String) ?: "", pz["left"].asD()?.coerceAtLeast(0.0)) }
+        banned.clear(); st["banned"].asMap()?.forEach { (k, v) -> banned[k] = v.toString() }
+        food.clear()
+        st["food"].asList()?.forEach { f -> f.asList()?.let { food.add(Food(it[0].asD() ?: 0.0, it[1].asD() ?: 0.0, it[2].asI() ?: 0)) } }
+        viruses.clear()
+        st["viruses"].asList()?.forEach { v -> v.asList()?.let {
+            viruses.add(Virus(it[0].asI() ?: newId(), it[1].asD() ?: 0.0, it[2].asD() ?: 0.0, it[3].asD() ?: virusMass,
+                it[4].asI() ?: 0, it[5].asD() ?: 0.0, it[6].asD() ?: 0.0, it.getOrNull(7) as? String)) } }
+        ejected.clear()
+        st["ejected"].asList()?.forEach { e -> e.asList()?.let {
+            ejected.add(Ejected(it[0].asI() ?: newId(), it[1].asD() ?: 0.0, it[2].asD() ?: 0.0, it[3].asD() ?: 0.0, it[4].asD() ?: 0.0,
+                it[5].asD() ?: EJECT_MASS, it[6] as? String ?: "#888888", it[7].asD() ?: now, it[8] as? String ?: "")) } }
+        players.clear()
+        for (item in st["players"].asList() ?: emptyList()) {
+            val m = item.asMap() ?: continue
+            val id = m["id"] as? String ?: continue
+            val bot = m["bot"] == true
+            val p = Player(id, m["name"] as? String ?: "?", m["color"] as? String ?: "#888888", bot, m["kind"] as? String)
+            p.baseName = m["base"] as? String ?: p.name
+            p.owner = m["owner"] as? String ?: ""
+            m["cells"].asList()?.forEach { c -> c.asList()?.let {
+                p.cells.add(Cell(it[0].asI() ?: newId(), it[1].asD() ?: 0.0, it[2].asD() ?: 0.0, it[3].asD() ?: 1.0,
+                    it[4].asD() ?: 0.0, it[5].asD() ?: 0.0, it[6].asD() ?: 0.0)) } }
+            p.tx = m["tx"].asD() ?: world / 2; p.ty = m["ty"].asD() ?: world / 2
+            p.alive = m["alive"] == true; p.born = m["born"].asD() ?: now
+            p.maxMass = m["max"].asD() ?: 0.0; p.eaten = m["eaten"].asI() ?: 0
+            p.death = m["death"].asMap()?.let { Death(it["maxMass"].asI() ?: 0, it["time"].asI() ?: 0, it["eaten"].asI() ?: 0) }
+            p.respawnAt = m["respawn"].asD() ?: 0.0; p.shieldUntil = m["shield"].asD() ?: 0.0
+            p.awayUntil = m["away"].asD()
+            p.frozen = m["frozen"] == true; p.god = m["god"] == true; p.speedMult = m["speed"].asD() ?: 1.0
+            m["last"].asList()?.let { p.lastX = it[0].asD() ?: 0.0; p.lastY = it[1].asD() ?: 0.0 }
+            p.lastSeen = now
+            if (bot && p.kind == "neural") { p.genome = brain.assign(); p.evaluated = true }   // su vida actual ya no cuenta
+            players[id] = p
+        }
+        val maxId = maxOf(players.values.flatMap { it.cells }.maxOfOrNull { it.id } ?: 0,
+                          viruses.maxOfOrNull { it.id } ?: 0, ejected.maxOfOrNull { it.id } ?: 0)
+        counter = maxOf(counter, maxId)
+    }
+
     // ───── Lo que se ve ─────
     private fun r1(d: Double) = Math.round(d * 10) / 10.0
 

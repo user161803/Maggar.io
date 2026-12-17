@@ -26,7 +26,7 @@ class HostTest {
         assertNull(l["game"])
         assertEquals("0.1.0", l["version"])
         assertEquals(true, l["mobile"])
-        assertEquals("phase2", call(h, "type" to "enter", "gid" to "x")["error"])
+        assertEquals("gone", call(h, "type" to "enter", "gid" to "x")["error"])
 
         assertEquals("admin_password", call(h, "type" to "create", "adminPassword" to "abc")["error"])
         assertEquals(true, call(h, "type" to "create", "name" to "Prueba", "adminPassword" to "secreta", "ia" to 3, "classic" to 1)["ok"])
@@ -40,7 +40,7 @@ class HostTest {
         val v = call(h, "type" to "update", "id" to pid, "tx" to 100, "ty" to 100, "vw" to 900, "vh" to 600)
         assertNotNull(v["players"])
         assertEquals(pid, v["id"])
-        assertEquals("este móvil", v["host"])
+        assertEquals("Este móvil", v["host"])
         assertEquals(true, call(h, "type" to "lobby")["mine"].asList()!!.single().asMap()!!["alive"])
 
         // Un segundo jugador con el mismo nombre se llama «Ana 2»

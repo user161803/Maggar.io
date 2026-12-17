@@ -25,6 +25,7 @@ class Ranking(private val node: String) {
     var gen = 0L
     val players = LinkedHashMap<String, Entry>()
     var dirty = false
+    var stamp = 0L                      // sube con cada cambio (para saber si hay que repartirlo)
 
     private fun today() = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())
 
@@ -39,6 +40,7 @@ class Ranking(private val node: String) {
             c[0] += eaten; c[1] += secs; c[2] += lives
         }
         dirty = true
+        stamp++
     }
 
     @Synchronized
@@ -82,11 +84,12 @@ class Ranking(private val node: String) {
             players.keys.retainAll(keep)
         }
         if (changed && markDirty) dirty = true
+        if (changed) stamp++
         return changed
     }
 
     @Synchronized
-    fun reset() { gen += 1; players.clear(); dirty = true }
+    fun reset() { gen += 1; players.clear(); dirty = true; stamp++ }
 
     @Synchronized
     fun rows(n: Int = 10): List<Map<String, Any?>> = players.values.map { e ->

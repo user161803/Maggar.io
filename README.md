@@ -26,7 +26,7 @@ Requisitos comunes: Python 3.8 o posterior y todos los jugadores en la misma red
 | Rueda | Zoom |
 | F2 | Consola de administración (solo en la app de Linux) |
 
-En pantallas táctiles (y en la app de Android) aparecen botones para dividirse y soltar masa, y el zoom se hace con dos dedos.
+En pantallas táctiles (y en la app de Android) te mueves con un joystick (pon el dedo y arrastra), aparecen botones para dividirse y soltar masa, y el zoom se hace con dos dedos.
 
 ---
 
@@ -180,11 +180,13 @@ Los detalles (puertos, cómo funciona el relevo, seguridad) están en [linux/REA
 
 ## App para Android (en pruebas)
 
-Una app con el mismo juego, los mismos bots con IA, la misma consola de administración y el ranking histórico. Por ahora (**fase 1**) se juega en un solo móvil contra los bots; las partidas entre varios móviles por Bluetooth, sin wifi ni internet, llegarán en la siguiente fase.
+Una app con el mismo juego, los mismos bots con IA, la misma consola de administración y el ranking histórico. Se juega solo contra los bots o **con otros móviles cercanos por Bluetooth**, sin wifi ni internet (hasta 8 móviles). Los móviles todavía no pueden jugar con los ordenadores.
 
 **Instalar:** en el móvil, abre la [página de versiones](https://github.com/user161803/Maggar.io/releases), busca la última **«Maggar.io para Android»** y descarga el archivo `maggar-android-….apk`. Al abrirlo, Android pedirá permiso para instalar apps de fuera de Google Play (se da al navegador o al gestor de archivos). Necesita Android 7.0 o superior.
 
-**Jugar:** crea una partida (con los bots que quieras) y pulsa *Jugar*. Toca la pantalla hacia donde quieras ir; con dos dedos haces zoom; **÷** divide tu célula y **W** suelta masa (mantenlo pulsado). El botón *atrás* te lleva al menú; tu célula sigue unos segundos en la partida por si vuelves.
+**Jugar:** crea una partida (con los bots que quieras) y pulsa *Jugar*. Pon el dedo en cualquier sitio y arrástralo: aparece un **joystick** y tu célula va hacia ahí (cuanto más lejos, más recto); al soltar, se para. Con dos dedos haces zoom; **÷** divide tu célula y **W** suelta masa (mantenlo pulsado). El botón *atrás* te lleva al menú; tu célula sigue unos segundos en la partida por si vuelves.
+
+**Con otros móviles:** todos con la misma versión, Bluetooth encendido y el permiso de «Dispositivos cercanos» (la app lo pide; en Android antiguos se llama «Ubicación»). Uno crea la partida y los demás la ven en *Partidas cerca*. Si quien la creó se va o se queda sin batería, otro móvil toma el relevo y la partida sigue. Necesita los servicios de Google Play. Las partidas en red aún no se han probado en móviles reales: si algo falla, cuéntalo.
 
 **Administración:** en el menú, *Administración*, con la clave que pusiste al crear la partida. Son los mismos comandos que en el ordenador (`help` para verlos); los de IPs y la clave de entrada aún no aplican.
 

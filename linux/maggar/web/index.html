@@ -54,6 +54,7 @@
     </div>
 
     <!-- Pantallas táctiles -->
+    <div id="joystick" class="joystick" aria-hidden="true"><div id="joy-knob" class="joy-knob"></div></div>
     <div class="touch-buttons">
       <button type="button" id="btn-eject" class="touch-btn" aria-label="Soltar masa">W</button>
       <button type="button" id="btn-split" class="touch-btn touch-split" aria-label="Dividirse">÷</button>
@@ -103,7 +104,7 @@
           <button type="button" class="btn-small" id="btn-resume">Retomar</button>
         </div>
 
-        <h3 class="section-title">Partidas en tu red</h3>
+        <h3 class="section-title"><span class="keys-only">Partidas en tu red</span><span class="native-only">Partidas cerca</span></h3>
         <ul id="game-list" class="game-list"></ul>
 
         <form id="join-pass" class="join-pass hidden">
@@ -176,7 +177,7 @@
         <ol id="rank-list"></ol>
       </details>
       <p class="how keys-only">Mueve el ratón para guiar tu célula. Come a quien sea más pequeño que tú. Los virus verdes revientan a las células grandes.</p>
-      <p class="how touch-only">Toca la pantalla hacia donde quieras ir; con dos dedos, zoom. ÷ divide tu célula y W suelta masa. Come a quien sea más pequeño que tú; los virus verdes revientan a las células grandes.</p>
+      <p class="how touch-only">Pon el dedo en cualquier sitio y arrástralo para mover tu célula (joystick); con dos dedos, zoom. ÷ divide tu célula y W suelta masa. Come a quien sea más pequeño que tú; los virus verdes revientan a las células grandes.</p>
       <p class="me-addr" id="me-addr"></p>
     </div>
   </div>

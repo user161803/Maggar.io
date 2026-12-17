@@ -97,4 +97,19 @@ object AdminKey {
     }
 
     fun adminMessage(gid: String, nonce: String, line: String) = "maggar-admin|$gid|$nonce|$line"
+
+    // ───── Clave para entrar en la partida (como join_key / join_proof de adminkey.py) ─────
+    // El anfitrión manda un reto y quien entra responde con un HMAC: la clave no viaja.
+    const val JOIN_ROUNDS = 50_000
+
+    fun joinKey(password: String, saltHex: String): String =
+        hex(pbkdf2(password.toByteArray(Charsets.UTF_8), unhex(saltHex), JOIN_ROUNDS, 32))
+
+    fun joinProof(keyHex: String, nonce: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(unhex(keyHex), "HmacSHA256"))
+        return hex(mac.doFinal(nonce.toByteArray(Charsets.US_ASCII)))
+    }
+
+    fun sameText(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())
 }
