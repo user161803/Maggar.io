@@ -28,6 +28,8 @@ concurrency:
 
 jobs:
   publicar:
+    # Las versiones de la app de Android (android-v…) las publica android.yml
+    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'android-')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

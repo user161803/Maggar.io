@@ -1,0 +1,75 @@
+# App de Android: pasa las pruebas del motor y compila el APK en cada cambio. En main, además,
+# publica la versión (versionName de android/app/build.gradle.kts) como release «android-vX.Y.Z»
+# si aún no está publicada. Se publica con --latest=false para que «la última versión» siga
+# siendo la de Linux, que es la que buscan los equipos para actualizarse solos.
+#
+# También se puede lanzar desde la web: pestaña Actions → «App de Android» → Run workflow.
+name: App de Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["android/**", "linux/maggar/web/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", "linux/maggar/web/**", ".github/workflows/android.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Versión
+        id: version
+        run: |
+          v=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=android-v$v" >> "$GITHUB_OUTPUT"
+          echo "Versión: $v"
+
+      - name: Pruebas del motor
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Compilar el APK
+        run: |
+          ./gradlew --no-daemon assembleRelease
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/maggar-android-${{ steps.version.outputs.v }}.apk"
+          cd dist && sha256sum *.apk > SHA256SUMS-android && cat SHA256SUMS-android
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maggar-android-${{ steps.version.outputs.v }}
+          path: android/dist/
+
+      - name: Publicar en GitHub
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          V: ${{ steps.version.outputs.v }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "La versión $TAG ya está publicada. Para publicar otra, sube versionName (y versionCode) en android/app/build.gradle.kts."
+            exit 0
+          fi
+          gh release create "$TAG" dist/*.apk dist/SHA256SUMS-android --target "$GITHUB_SHA" --latest=false \
+            --title "Maggar.io para Android $V" \
+            --notes "APK para Android 7.0 o superior. Descárgalo en el móvil y ábrelo para instalarlo (hay que permitir «instalar apps desconocidas» para el navegador o el gestor de archivos)."
+          echo "Publicada: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"

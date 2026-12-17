@@ -480,6 +480,49 @@ body.spectating #lb-list li[data-id]:hover .name { text-decoration: underline; }
   #minimap { width: 110px; height: 110px; }
 }
 
+/* ───────── Pantallas táctiles (y app de Android) ───────── */
+.spec-buttons { display: none; gap: 6px; margin-top: 4px; pointer-events: auto; }
+.touch-buttons { display: none; }
+.touch-only { display: none; }
+body.touch .keys-only, body.touch .controls-hint { display: none; }
+body.touch .touch-only { display: block; }
+body.touch .spec-buttons { display: flex; }
+body.native .by-ip, body.native #btn-update { display: none; }
+body.touch.playing:not(.spectating) .touch-buttons {
+  display: flex;
+  position: absolute;
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: 190px;
+  flex-direction: column;
+  gap: 14px;
+  pointer-events: auto;
+}
+.touch-btn {
+  width: 64px; height: 64px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  background: rgba(8, 30, 36, 0.6);
+  color: var(--text);
+  font-family: var(--font);
+  font-weight: 800;
+  font-size: 1.4rem;
+  line-height: 1;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.touch-split { width: 76px; height: 76px; font-size: 2rem; border-color: var(--aqua); color: var(--aqua); }
+.touch-btn.pressed { background: rgba(110, 240, 200, 0.25); }
+body.touch #game-canvas { touch-action: none; }
+@media (max-height: 500px) {
+  .login-card { padding: 1.2rem 1.4rem 1rem; }
+  .title { font-size: 2.2rem; }
+  body.touch.playing:not(.spectating) .touch-buttons { bottom: 16px; right: calc(140px + env(safe-area-inset-right)); flex-direction: row-reverse; align-items: flex-end; }
+  #minimap { width: 110px; height: 110px; }
+  #leaderboard { width: 160px; font-size: 0.8rem; padding: 8px 10px 6px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }

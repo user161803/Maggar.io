@@ -110,7 +110,17 @@ function savePrefs() {
 }
 
 // ───────── Red (con el nodo de este equipo) ─────────
+// En la app de Android no hay servidor HTTP: el juego está en el propio móvil y se le habla
+// por window.MaggarNative (una llamada síncrona que devuelve JSON).
+const NATIVE = typeof window.MaggarNative === 'object' && window.MaggarNative !== null;
+const TOUCH = NATIVE || 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+const SLOW_OPS = new Set(['create', 'adminLogin', 'admin']);   // comprueban la clave: tardan un poco
+
 async function api(payload) {
+  if (NATIVE) {
+    if (SLOW_OPS.has(payload.type)) await sleep(60);   // que se vea «Creando…» antes de bloquear
+    return JSON.parse(window.MaggarNative.call(JSON.stringify(payload)));
+  }
   const res = await fetch('/api', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -209,7 +219,9 @@ function renderLobby(l) {
   if (!items.length) {
     const li = document.createElement('li');
     li.className = 'empty';
-    li.textContent = 'Buscando partidas… Si no aparece ninguna, crea una.';
+    li.textContent = l.mobile
+      ? 'Las partidas con otros móviles (por Bluetooth) llegarán pronto. De momento, crea una y juega contra los bots.'
+      : 'Buscando partidas… Si no aparece ninguna, crea una.';
     items.push(li);
   }
   const key = JSON.stringify(l.games);
@@ -511,7 +523,7 @@ function showMenu(death, message) {
 }
 
 window.addEventListener('beforeunload', () => {
-  if (!navigator.sendBeacon) return;
+  if (NATIVE || !navigator.sendBeacon) return;
   const send = obj => navigator.sendBeacon('/api', new Blob([JSON.stringify(obj)], { type: 'application/json' }));
   // No se manda «leave»: al cerrar o recargar, el jugador se queda dormido unos minutos por si
   // vuelve (p. ej. tras actualizarse). Para irse del todo está «Salir de la partida».
@@ -730,11 +742,54 @@ $('btn-admin').addEventListener('click', openAdmin);
 
 // ───────── Controles ─────────
 window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
-canvas.addEventListener('touchmove', e => {
-  const t = e.touches[0];
-  if (t) { mouse.x = t.clientX; mouse.y = t.clientY; }
+
+// Pantalla táctil: un dedo guía la célula; dos dedos, zoom
+let pinch = null;
+function touchDist(a, b) { return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); }
+function onTouch(e) {
+  if (e.touches.length >= 2) {
+    const d = touchDist(e.touches[0], e.touches[1]);
+    if (!pinch) pinch = { d, zoom: userZoom };
+    else userZoom = Math.min(1.8, Math.max(0.45, pinch.zoom * d / Math.max(1, pinch.d)));
+  } else {
+    pinch = null;
+    const t = e.touches[0];
+    if (t) { mouse.x = t.clientX; mouse.y = t.clientY; }
+  }
   e.preventDefault();
+}
+canvas.addEventListener('touchstart', onTouch, { passive: false });
+canvas.addEventListener('touchmove', onTouch, { passive: false });
+canvas.addEventListener('touchend', e => { if (e.touches.length < 2) pinch = null; });
+
+if (TOUCH) document.body.classList.add('touch');
+if (NATIVE) document.body.classList.add('native');
+const splitBtn = $('btn-split');
+const ejectBtn = $('btn-eject');
+splitBtn.addEventListener('touchstart', e => {
+  e.preventDefault();
+  splitQueue = Math.min(4, splitQueue + 1);
+  splitBtn.classList.add('pressed');
 }, { passive: false });
+splitBtn.addEventListener('touchend', () => splitBtn.classList.remove('pressed'));
+splitBtn.addEventListener('click', () => { splitQueue = Math.min(4, splitQueue + 1); });
+ejectBtn.addEventListener('touchstart', e => { e.preventDefault(); ejectHeld = true; ejectBtn.classList.add('pressed'); }, { passive: false });
+for (const ev of ['touchend', 'touchcancel']) {
+  ejectBtn.addEventListener(ev, () => { ejectHeld = false; ejectBtn.classList.remove('pressed'); });
+}
+$('spec-prev').addEventListener('click', () => specCycle(-1));
+$('spec-next').addEventListener('click', () => specCycle(1));
+$('spec-map').addEventListener('click', () => { specOverview = !specOverview; });
+$('spec-exit').addEventListener('click', () => stopSpectating());
+
+// Botón «atrás» del móvil: cerrar lo que esté abierto. Devuelve true si ha hecho algo.
+window.maggarBack = () => {
+  if (!adminEl.classList.contains('hidden')) { closeAdmin(); return true; }
+  if (spectating) { stopSpectating(); return true; }
+  if (running) { showMenu(null); return true; }
+  if (!createForm.classList.contains('hidden')) { $('btn-create-cancel').click(); return true; }
+  return false;
+};
 
 window.addEventListener('keydown', e => {
   if (e.key === 'F2') {

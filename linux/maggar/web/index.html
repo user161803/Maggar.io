@@ -44,7 +44,19 @@
     <div id="spec-bar" class="spec-bar panel" role="status">
       <strong>👁 Espectando</strong>
       <span id="spec-text"></span>
-      <small><kbd>←</kbd> <kbd>→</kbd> cambiar · <kbd>Espacio</kbd> mapa entero · <kbd>Esc</kbd> menú · o pulsa un nombre</small>
+      <small class="keys-only"><kbd>←</kbd> <kbd>→</kbd> cambiar · <kbd>Espacio</kbd> mapa entero · <kbd>Esc</kbd> menú · o pulsa un nombre</small>
+      <div class="spec-buttons">
+        <button type="button" class="btn-small btn-ghost" id="spec-prev" aria-label="Anterior">◀</button>
+        <button type="button" class="btn-small btn-ghost" id="spec-next" aria-label="Siguiente">▶</button>
+        <button type="button" class="btn-small btn-ghost" id="spec-map">Mapa entero</button>
+        <button type="button" class="btn-small btn-ghost" id="spec-exit">Menú</button>
+      </div>
+    </div>
+
+    <!-- Pantallas táctiles -->
+    <div class="touch-buttons">
+      <button type="button" id="btn-eject" class="touch-btn" aria-label="Soltar masa">W</button>
+      <button type="button" id="btn-split" class="touch-btn touch-split" aria-label="Dividirse">÷</button>
     </div>
   </div>
 
@@ -163,7 +175,8 @@
         <summary>Ranking histórico (masa máxima)</summary>
         <ol id="rank-list"></ol>
       </details>
-      <p class="how">Mueve el ratón para guiar tu célula. Come a quien sea más pequeño que tú. Los virus verdes revientan a las células grandes.</p>
+      <p class="how keys-only">Mueve el ratón para guiar tu célula. Come a quien sea más pequeño que tú. Los virus verdes revientan a las células grandes.</p>
+      <p class="how touch-only">Toca la pantalla hacia donde quieras ir; con dos dedos, zoom. ÷ divide tu célula y W suelta masa. Come a quien sea más pequeño que tú; los virus verdes revientan a las células grandes.</p>
       <p class="me-addr" id="me-addr"></p>
     </div>
   </div>

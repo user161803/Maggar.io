@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 108×108 dp: lo importante va dentro del círculo central de 66 dp -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="21" android:translateY="21" android:scaleX="0.515" android:scaleY="0.515">
+        <path android:fillColor="#6EF0C8" android:strokeColor="#3BB896" android:strokeWidth="6"
+            android:pathData="M20,66a38,38 0 1 0 76,0a38,38 0 1 0 -76,0z" />
+        <path android:fillColor="#FFD166" android:strokeColor="#C9A040" android:strokeWidth="4"
+            android:pathData="M87,30a13,13 0 1 0 26,0a13,13 0 1 0 -26,0z" />
+        <path android:fillColor="#EF4444" android:pathData="M16,22a6,6 0 1 0 12,0a6,6 0 1 0 -12,0z" />
+        <path android:fillColor="#8B5CF6" android:pathData="M97,104a7,7 0 1 0 14,0a7,7 0 1 0 -14,0z" />
+        <path android:fillColor="#04221A" android:pathData="M41,58a5,5 0 1 0 10,0a5,5 0 1 0 -10,0z" />
+        <path android:fillColor="#04221A" android:pathData="M63,58a5,5 0 1 0 10,0a5,5 0 1 0 -10,0z" />
+    </group>
+</vector>

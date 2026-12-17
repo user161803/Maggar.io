@@ -2,7 +2,7 @@
 
 Juego multijugador de células para jugar en red local. Come, crece y no te dejes comer.
 
-Hay dos formas de jugar. Las dos comparten la misma lógica de juego, los mismos bots y la misma IA, y están escritas en Python usando solo la librería estándar, así que no hace falta instalar nada más.
+Hay dos formas de jugar en el ordenador. Las dos comparten la misma lógica de juego, los mismos bots y la misma IA, y están escritas en Python usando solo la librería estándar, así que no hace falta instalar nada más. Además hay una [app para Android](#app-para-android-en-pruebas) (en pruebas) con el mismo juego.
 
 | | [Versión web](#versión-web-con-servidor) | [App para Linux](#app-para-linux-p2p) |
 |---|---|---|
@@ -25,6 +25,8 @@ Requisitos comunes: Python 3.8 o posterior y todos los jugadores en la misma red
 | W | Soltar masa |
 | Rueda | Zoom |
 | F2 | Consola de administración (solo en la app de Linux) |
+
+En pantallas táctiles (y en la app de Android) aparecen botones para dividirse y soltar masa, y el zoom se hace con dos dedos.
 
 ---
 
@@ -176,6 +178,20 @@ Los detalles (puertos, cómo funciona el relevo, seguridad) están en [linux/REA
 
 ---
 
+## App para Android (en pruebas)
+
+Una app con el mismo juego, los mismos bots con IA, la misma consola de administración y el ranking histórico. Por ahora (**fase 1**) se juega en un solo móvil contra los bots; las partidas entre varios móviles por Bluetooth, sin wifi ni internet, llegarán en la siguiente fase.
+
+**Instalar:** en el móvil, abre la [página de versiones](https://github.com/user161803/Maggar.io/releases), busca la última **«Maggar.io para Android»** y descarga el archivo `maggar-android-….apk`. Al abrirlo, Android pedirá permiso para instalar apps de fuera de Google Play (se da al navegador o al gestor de archivos). Necesita Android 7.0 o superior.
+
+**Jugar:** crea una partida (con los bots que quieras) y pulsa *Jugar*. Toca la pantalla hacia donde quieras ir; con dos dedos haces zoom; **÷** divide tu célula y **W** suelta masa (mantenlo pulsado). El botón *atrás* te lleva al menú; tu célula sigue unos segundos en la partida por si vuelves.
+
+**Administración:** en el menú, *Administración*, con la clave que pusiste al crear la partida. Son los mismos comandos que en el ordenador (`help` para verlos); los de IPs y la clave de entrada aún no aplican.
+
+Cómo está hecha, cómo compilarla y qué viene después: [android/README.md](android/README.md).
+
+---
+
 ## Bots de IA
 
 Los bots de IA usan una red neuronal pequeña y aprenden por evolución: los cerebros que llegan más lejos se reproducen con pequeñas mutaciones. Lo aprendido se guarda en `bots_brain.json`, y siguen aprendiendo también durante las partidas normales. En la app de Linux aprenden en el equipo que hace de anfitrión, y cada equipo guarda su propio archivo.
@@ -198,6 +214,7 @@ No ejecutes a la vez el entrenamiento y una partida: los dos escriben en `bots_b
 |---|---|
 | `server.py` | Servidor de la versión web y lógica del juego, bots, IA y comandos (la app de Linux también la usa) |
 | `index.html`, `script.js`, `styles.css` | El cliente de la versión web |
+| `android/` | La app para Android: motor del juego en Kotlin, la ventana (la misma que la de Linux) y pruebas ([android/README.md](android/README.md)) |
 | `linux/` | La app para Linux: instalador, nodo P2P, actualizaciones, su ventana y pruebas ([linux/README.md](linux/README.md)) |
 | `.github/workflows/` | Pruebas en cada cambio y publicación de versiones de la app |
 | `bots_brain.json` | Lo que ha aprendido la IA (se crea al usarla; en la app, en `~/.local/share/maggar`) |
