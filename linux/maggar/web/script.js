@@ -225,17 +225,25 @@ function renderLobby(l) {
     li.textContent = !l.mobile ? 'Buscando partidas… Si no aparece ninguna, crea una.'
       : net.ok ? 'Buscando partidas cerca (Bluetooth)… Si no aparece ninguna, crea una: los demás la verán.'
       : net.reason;
-    if (l.mobile && !net.ok && ['permission', 'location', 'retry'].includes(net.fix)) {
+    const label = { permission: 'Dar permiso', location: 'Activar ubicación', bluetooth: 'Activar Bluetooth', retry: 'Reintentar' }[net.fix];
+    if (l.mobile && !net.ok && label) {
       const fix = document.createElement('button');
       fix.type = 'button';
       fix.className = 'btn-small';
-      fix.textContent = { permission: 'Dar permiso', location: 'Activar ubicación' }[net.fix] || 'Reintentar';
-      fix.addEventListener('click', () => api({ type: 'permissions', fix: net.fix }));
+      fix.textContent = label;
+      fix.addEventListener('click', async () => {
+        fix.disabled = true;
+        fix.textContent = '…';
+        try { await api({ type: 'permissions', fix: net.fix }); } catch (_) { /* sin respuesta */ }
+        // Si el aviso sigue igual (p. ej. el diálogo de Android aún está abierto), el botón vuelve en un momento
+        setTimeout(() => { delete gameList.dataset.key; refreshLobby(); }, 1500);
+      });
       li.append(' ', fix);
     }
     items.push(li);
   }
-  const key = JSON.stringify(l.games);
+  // Si no hay partidas, lo que se ve es el aviso de la red: también cuenta para repintar
+  const key = JSON.stringify([l.games, l.games.length ? null : l.net || null]);
   if (gameList.dataset.key !== key) {
     gameList.dataset.key = key;
     gameList.replaceChildren(...items);

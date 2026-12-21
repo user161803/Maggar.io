@@ -41,7 +41,9 @@ class Host(
         const val MAX_PEERS = 7                 // Nearby (estrella) admite pocos móviles a la vez
         const val MAX_PLAYERS_PER_PEER = 4
         const val VIEW_EVERY = 2                // vistas a 15 por segundo (la ventana interpola)
-        const val SNAP_EVERY = 1.0
+        const val SNAP_EVERY = 2.0              // copia (ligera) de la partida para el relevo
+        const val INPUT_EVERY = 1.0 / 15        // el invitado manda su dirección como mucho 15 veces/s
+        const val SPEC_EVERY = 0.5
         const val RANK_EVERY = 10.0
         const val ENTER_TIMEOUT = 25.0
         const val AWAY_ON_DROP = 20.0           // si se corta un móvil, sus jugadores le esperan esto
@@ -119,6 +121,7 @@ class Host(
     private val failedJoins = HashMap<String, Pair<Int, Double>>()
     private var tickCount = 0L
     private var lastSnapAt = 0.0
+    private var snapHumans = ""          // jugadores humanos en la última copia: si cambian, copia nueva ya
     private var lastRankAt = 0.0
     private var rankSentStamp = -1L
 
@@ -134,6 +137,10 @@ class Host(
     private var pingMs: Int? = null
     private var lastPing = 0.0
     private var awaySent = false
+    /** Lo último que este móvil ha mandado al anfitrión por cada jugador suyo (para no saturar el Bluetooth). */
+    private class Sent(var split: Int = 0, var eject: Boolean = false, var at: Double = -1e9)
+    private val sentInput = HashMap<String, Sent>()
+    private val sentSpec = HashMap<String, Triple<Any?, Boolean, Double>>()
 
     // ───── Buscar y entrar ─────
     private val found = LinkedHashMap<String, Found>()           // gid → partida vista
@@ -155,10 +162,37 @@ class Host(
 
     private fun later(seconds: Double, f: () -> Unit) { timer.schedule((seconds * 1000).toLong()) { try { f() } catch (_: Exception) {} } }
 
-    private fun send(ep: String, msg: Map<String, Any?>, droppable: Boolean = false) {
-        val t = transport ?: return
+    /** Cuántas veces se ha conectado cada móvil: un corte programado solo vale para su conexión. */
+    private val connGen = HashMap<String, Int>()
+    /** Conexiones abiertas. Al cortar una nosotros, sale de aquí al momento. */
+    private val connected = HashSet<String>()
+
+    /**
+     * Corta la conexión con ep. El aviso de «desconectado» que llegará luego se ignora: si mientras
+     * tanto el mismo móvil vuelve a conectarse (p. ej. tras equivocarse de clave), ese aviso viejo
+     * no debe tumbar la conexión nueva.
+     */
+    private fun drop(ep: String) {
+        connected.remove(ep)
+        transport?.disconnect(ep)
+    }
+
+    /**
+     * Corta la conexión con ep dentro de un rato (para que antes llegue el último mensaje). Si en ese
+     * rato el mismo móvil se ha vuelto a conectar (p. ej. tras equivocarse de clave), no se corta la
+     * conexión nueva: eso le hacía creer que el anfitrión había desaparecido y partía la partida.
+     */
+    private fun disconnectLater(ep: String, seconds: Double) {
+        val gen = synchronized(lock) { connGen[ep] ?: 0 }
+        later(seconds) { synchronized(lock) { if ((connGen[ep] ?: 0) == gen) drop(ep) } }
+    }
+
+    private fun send(ep: String, msg: Map<String, Any?>, droppable: Boolean = false): Boolean {
+        val t = transport ?: return false
         val frames = Wire.encode(msg)
-        for (f in frames) t.send(ep, f, droppable && frames.size == 1)
+        var ok = true
+        for (f in frames) ok = t.send(ep, f, droppable && frames.size == 1) && ok
+        return ok
     }
 
     private fun sendFrames(ep: String, frames: List<ByteArray>, droppable: Boolean) {
@@ -180,7 +214,7 @@ class Host(
             enter?.let { e ->
                 if (e.result == null && now - e.started > ENTER_TIMEOUT) {
                     e.result = mapOf("error" to "timeout", "reason" to "No se ha podido conectar con la partida. Acércate al otro móvil y prueba otra vez.")
-                    transport?.disconnect(e.endpoint)
+                    drop(e.endpoint)
                 }
             }
             when (role) {
@@ -246,8 +280,10 @@ class Host(
             }
         }
         // Estado entero, por si hay que tomar el relevo
-        if (now - lastSnapAt >= SNAP_EVERY) {
+        val humans = g.players.values.filter { !it.bot }.map { it.id }.sorted().joinToString(",")
+        if (now - lastSnapAt >= SNAP_EVERY || humans != snapHumans) {
             lastSnapAt = now
+            snapHumans = humans
             val frames = Wire.encode(snapMsg(g))
             for (peer in peers.values) if (peer.ok) sendFrames(peer.endpoint, frames, droppable = true)
         }
@@ -260,7 +296,7 @@ class Host(
     }
 
     private fun snapMsg(g: Game) = linkedMapOf("t" to "snap", "epoch" to epoch, "config" to config?.toMap(),
-        "members" to allMembers().map { it.toMap() }, "leader" to nodeId, "state" to g.snapshot())
+        "members" to allMembers().map { it.toMap() }, "leader" to nodeId, "state" to g.snapshot(light = true))
 
     private fun allMembers(): List<Member> =
         if (role == "leader") listOf(Member(nodeId, nick, myOrder)) + peers.values.filter { it.ok }.map { Member(it.node, it.nick, prevOrders[it.node] ?: 0) }
@@ -385,11 +421,11 @@ class Host(
                     }
                     t?.stopAdvertising()
                     val eps = peers.keys.toList()
-                    later(0.8) { eps.forEach { transport?.disconnect(it) } }
+                    eps.forEach { disconnectLater(it, 0.8) }
                 }
                 "follower", "connecting" -> {
-                    leaderEp?.let { ep -> send(ep, mapOf("t" to "bye")); later(0.5) { transport?.disconnect(ep) } }
-                    failover?.connecting?.let { t?.disconnect(it) }
+                    leaderEp?.let { ep -> send(ep, mapOf("t" to "bye")); disconnectLater(ep, 0.5) }
+                    failover?.connecting?.let { drop(it) }
                 }
             }
             out = game?.let { brainSnapshot(it) }
@@ -403,13 +439,13 @@ class Host(
         failPending()
         game = null; config = null; adminX = null; role = "idle"
         local.clear(); kickedLocal.clear(); peers.clear(); specs.clear(); members = arrayListOf()
-        views.clear(); viewTime.clear(); lastSnap = null; leaderEp = null; leaderNode = ""; leaderNick = ""
+        views.clear(); viewTime.clear(); sentInput.clear(); sentSpec.clear(); lastSnap = null; leaderEp = null; leaderNode = ""; leaderNick = ""
         failover = null; pingMs = null; readers.clear()
     }
 
     private fun lostGame(reason: String) {
-        failover?.connecting?.let { transport?.disconnect(it) }
-        leaderEp?.let { transport?.disconnect(it) }
+        failover?.connecting?.let { drop(it) }
+        leaderEp?.let { drop(it) }
         resetToIdle()
         setNotice(reason, 15.0)
     }
@@ -449,7 +485,7 @@ class Host(
         game = g
         role = "leader"
         epoch++
-        failover?.connecting?.let { transport?.disconnect(it) }
+        failover?.connecting?.let { drop(it) }
         failover = null
         peers.clear(); specs.clear(); readers.clear()
         views.clear(); viewTime.clear()
@@ -477,12 +513,14 @@ class Host(
     }
 
     override fun onConnected(endpoint: String, incoming: Boolean) = synchronized(lock) {
+        connGen[endpoint] = (connGen[endpoint] ?: 0) + 1
+        connected.add(endpoint)
         readers[endpoint] = Wire.Reader()
         if (!incoming) return@synchronized               // salimos nosotros: esperamos el reto del anfitrión
-        if (role != "leader" || config == null) { transport?.disconnect(endpoint); return@synchronized }
+        if (role != "leader" || config == null) { drop(endpoint); return@synchronized }
         if (peers.size >= MAX_PEERS) {
             send(endpoint, mapOf("t" to "refused", "error" to "full", "reason" to "La partida está llena (como mucho ${MAX_PEERS + 1} móviles)."))
-            later(1.0) { transport?.disconnect(endpoint) }
+            disconnectLater(endpoint, 1.0)
             return@synchronized
         }
         val nonce = AdminKey.newSalt()
@@ -501,6 +539,7 @@ class Host(
 
     override fun onDisconnected(endpoint: String) = synchronized(lock) {
         readers.remove(endpoint)
+        if (!connected.remove(endpoint)) return@synchronized     // ya la habíamos cortado nosotros
         when (role) {
             "leader" -> {
                 val peer = peers.remove(endpoint) ?: return@synchronized
@@ -544,11 +583,11 @@ class Host(
             when {
                 e != null && e.endpoint == endpoint && e.result == null -> password = e.password
                 f != null && f.connecting == endpoint -> { key = config?.joinKey; resume = local.keys.toList(); isFailover = true }
-                else -> { transport?.disconnect(endpoint); return }
+                else -> { drop(endpoint); return }
             }
             if ((msg["proto"].asI() ?: 0) != PROTO) {
                 e?.result = mapOf("error" to "version", "reason" to "Ese móvil tiene otra versión de Maggar.io. Actualizad los dos a la misma.")
-                transport?.disconnect(endpoint)
+                drop(endpoint)
                 return
             }
         }
@@ -576,7 +615,7 @@ class Host(
                     local.keys.retainAll(resumed)
                     config = c
                     setNotice("Partida recuperada: ahora el anfitrión es ${msg["nick"] ?: "otro móvil"}.", 6.0)
-                } else { transport?.disconnect(ep); return }
+                } else { drop(ep); return }
                 role = "follower"
                 leaderEp = ep
                 leaderNode = msg["node"] as? String ?: ""
@@ -591,7 +630,7 @@ class Host(
                 val e = enter
                 if (e != null && e.endpoint == ep) e.result = msg.filterKeys { it != "t" }
                 else if (failover?.connecting == ep) lostGame(msg["reason"] as? String ?: "El nuevo anfitrión no te ha dejado volver.")
-                transport?.disconnect(ep)
+                drop(ep)
             }
             else -> {
                 if (ep != leaderEp) return
@@ -683,7 +722,7 @@ class Host(
                 g.players.values.removeIf { !it.bot && it.owner == peer.node }
                 peers.remove(ep)
                 specs.keys.removeIf { it.first == ep }
-                later(0.5) { transport?.disconnect(ep) }
+                disconnectLater(ep, 0.5)
             }
         }
     }
@@ -693,7 +732,7 @@ class Host(
         fun refuse(m: Map<String, Any?>) {
             send(ep, LinkedHashMap<String, Any?>(m).also { it["t"] = "refused" })
             peers.remove(ep)
-            later(1.0) { transport?.disconnect(ep) }
+            disconnectLater(ep, 1.0)
         }
         if (peer.ok) return
         val node = (msg["node"] as? String ?: "").take(32)
@@ -714,7 +753,7 @@ class Host(
             failedJoins.remove(node)
         }
         // Si ese móvil ya estaba conectado por otro camino, se queda la conexión nueva
-        peers.values.filter { it !== peer && it.node == node }.forEach { old -> peers.remove(old.endpoint); transport?.disconnect(old.endpoint) }
+        peers.values.filter { it !== peer && it.node == node }.forEach { old -> peers.remove(old.endpoint); drop(old.endpoint) }
         peer.ok = true
         peer.node = node
         peer.nick = (msg["nick"] as? String ?: "?").take(30)
@@ -902,9 +941,17 @@ class Host(
             }
             "follower", "connecting" -> {
                 val now = clock()
-                if (role == "follower") leaderEp?.let { ep ->
-                    send(ep, mapOf("t" to "in", "pid" to pid, "tx" to data["tx"], "ty" to data["ty"], "split" to data["split"],
-                                   "eject" to data["eject"], "vw" to data["vw"], "vh" to data["vh"]), droppable = true)
+                // La ventana pregunta 30 veces por segundo, pero por Bluetooth se manda como mucho
+                // 15 veces (antes si se divide o se suelta masa). Si el envío se descarta por ir
+                // atrasado, la división queda pendiente para el siguiente.
+                val s = sentInput.getOrPut(pid) { Sent() }
+                s.split = minOf(4, s.split + (data["split"].asD() ?: 0.0).toInt().coerceAtLeast(0))
+                val eject = data["eject"] == true
+                if (role == "follower" && (s.split > 0 || eject != s.eject || now - s.at >= INPUT_EVERY)) leaderEp?.let { ep ->
+                    if (send(ep, mapOf("t" to "in", "pid" to pid, "tx" to data["tx"], "ty" to data["ty"], "split" to s.split,
+                                       "eject" to eject, "vw" to data["vw"], "vh" to data["vh"]), droppable = true)) {
+                        s.split = 0; s.eject = eject; s.at = now
+                    }
                 }
                 val reconnecting = role == "connecting"
                 val age = now - viewTime.getOrPut(pid) { now }
@@ -933,9 +980,12 @@ class Host(
             }
             "follower", "connecting" -> {
                 if (sid.isEmpty()) return@synchronized mapOf("error" to "no_game")
-                if (role == "follower") leaderEp?.let { ep ->
-                    send(ep, mapOf("t" to "spec", "sid" to sid, "follow" to data["follow"], "overview" to (data["overview"] == true),
-                                   "vw" to data["vw"], "vh" to data["vh"]), droppable = true)
+                val follow = data["follow"]; val overview = data["overview"] == true
+                val last = sentSpec[sid]
+                val now = clock()
+                if (role == "follower" && (last == null || last.first != follow || last.second != overview || now - last.third >= SPEC_EVERY)) leaderEp?.let { ep ->
+                    if (send(ep, mapOf("t" to "spec", "sid" to sid, "follow" to follow, "overview" to overview,
+                                       "vw" to data["vw"], "vh" to data["vh"]), droppable = true)) sentSpec[sid] = Triple(follow, overview, now)
                 }
                 val key = "spec:$sid"
                 val age = clock() - (viewTime[key] ?: 0.0)

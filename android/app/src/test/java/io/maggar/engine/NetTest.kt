@@ -8,10 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Una red de mentira: como Nearby, avisa por un hilo aparte y en orden. */
 class FakeNet {
     val exec = Executors.newSingleThreadExecutor()
+    val sched = Executors.newSingleThreadScheduledExecutor()
+    /** Si no es null, cada enlace va a esta velocidad (bytes/s) y con esta latencia: un Bluetooth lento. */
+    @Volatile var bytesPerSec: Double? = null
+    @Volatile var latencyMs = 0L
     val all = LinkedHashMap<String, FakeTransport>()
     val adverts = LinkedHashMap<String, String>()
     val links = HashSet<Pair<String, String>>()            // (a, b) y (b, a)
@@ -22,6 +27,7 @@ class FakeNet {
 
     fun cut(a: String, b: String) = synchronized(this) {
         if (links.remove(a to b) or links.remove(b to a)) {
+            if (System.getenv("NET_DEBUG") != null) Exception("CUT $a-$b").printStackTrace()
             post { all[a]?.listener?.onDisconnected(b) }
             post { all[b]?.listener?.onDisconnected(a) }
         }
@@ -67,15 +73,45 @@ class FakeTransport(private val net: FakeNet, val id: String) : Transport {
         net.post { net.all[endpoint]?.listener?.onConnected(id, true) }
         net.post { listener?.onConnected(endpoint, false) }
     }
-    override fun send(endpoint: String, frame: ByteArray, droppable: Boolean) {
+    var sent = 0
+    var skipped = 0
+    private val inFlight = HashMap<String, Int>()
+    private val busyUntil = HashMap<String, Long>()
+    override fun send(endpoint: String, frame: ByteArray, droppable: Boolean): Boolean {
         if (frame.size > 32768) throw IllegalStateException("Nearby no admite mensajes de ${frame.size} bytes")
-        if (dead || !synchronized(net) { (id to endpoint) in net.links }) { net.dropped++; return }
+        if (dead || !synchronized(net) { (id to endpoint) in net.links }) { net.dropped++; return false }
+        // Como NearbyTransport: con 2 mensajes aún en camino, los descartables se saltan
+        synchronized(net) {
+            val n = inFlight[endpoint] ?: 0
+            if (droppable && n >= NearbyLike.MAX_IN_FLIGHT) { skipped++; return false }
+            inFlight[endpoint] = n + 1
+            sent++
+        }
         val copy = frame.copyOf()
-        net.post { if (synchronized(net) { (id to endpoint) in net.links }) net.all[endpoint]?.listener?.onMessage(id, copy) }
+        val deliver = {
+            net.post {
+                synchronized(net) { inFlight[endpoint] = (inFlight[endpoint] ?: 1) - 1 }
+                if (synchronized(net) { (id to endpoint) in net.links }) net.all[endpoint]?.listener?.onMessage(id, copy)
+            }
+        }
+        val bw = net.bytesPerSec
+        if (bw == null) deliver()
+        else {
+            // El enlace manda un mensaje detrás de otro: este sale cuando acaba el anterior
+            val now = System.nanoTime()
+            val at = synchronized(net) {
+                val start = maxOf(now, busyUntil[endpoint] ?: 0L)
+                (start + (frame.size / bw * 1e9).toLong()).also { busyUntil[endpoint] = it }
+            }
+            net.sched.schedule({ deliver() }, (at - now) / 1_000_000 + net.latencyMs, TimeUnit.MILLISECONDS)
+        }
+        return true
     }
     override fun disconnect(endpoint: String) = net.cut(id, endpoint)
     override fun stopAll() { stopAdvertising(); stopDiscovery() }
 }
+
+object NearbyLike { const val MAX_IN_FLIGHT = 2 }   // el mismo límite que io.maggar.app.NearbyTransport
 
 class NetTest {
     private val net = FakeNet()
@@ -90,13 +126,16 @@ class NetTest {
         Wire.maxFrame = 3000                     // así también se prueba el troceado de mensajes
         ticker = Thread {
             while (ticking) {
-                synchronized(hosts) { hosts.toList() }.forEachIndexed { i, h -> if (!net.all.values.elementAt(i).dead) h.tick() }
+                synchronized(hosts) { hosts.toList() }.forEachIndexed { i, h ->
+                    // como en la app: un fallo en un tick se apunta, pero el reloj sigue
+                    if (!net.all.values.elementAt(i).dead) try { h.tick() } catch (e: Exception) { System.err.println("TICK-ERROR"); e.printStackTrace() }
+                }
                 Thread.sleep(33)
             }
         }.apply { isDaemon = true; start() }
     }
 
-    @After fun stop() { ticking = false; ticker.join(1000); net.exec.shutdownNow(); Wire.maxFrame = 30_000 }
+    @After fun stop() { ticking = false; ticker.join(1000); net.exec.shutdownNow(); net.sched.shutdownNow(); Wire.maxFrame = 30_000 }
 
     private fun call(h: Host, vararg kv: Pair<String, Any?>): Map<String, Any?> =
         Json.parse(Json.stringify(h.ui(Json.parse(Json.stringify(mapOf(*kv))).asMap()!!))).asMap()!!
@@ -139,6 +178,49 @@ class NetTest {
         assertEquals(true, netOf()["ok"])
         call(h, "type" to "permissions")
         assertEquals(listOf("location", "permission"), fixes)
+    }
+
+    /**
+     * Con un Bluetooth lento (15 KB/s, 40 ms) el invitado no debe ir cada vez más atrasado: lo que
+     * cambia en el anfitrión le llega en menos de un segundo, y su dirección también al anfitrión.
+     */
+    @Test fun slowBluetoothKeepsDelayLow() {
+        Wire.maxFrame = 30_000                    // tamaño real de Nearby
+        net.bytesPerSec = 15_000.0
+        net.latencyMs = 40
+        val a = phone("A", "Ana")
+        val b = phone("B", "Bea")
+        call(a, "type" to "create", "name" to "Lenta", "adminPassword" to "secreta", "ia" to 6, "classic" to 2)
+        assertEquals(true, enter(b, gidSeenBy(b))["ok"])
+        play(a, "Ana")
+        val pb = play(b, "Bea")
+        assertEquals(true, call(a, "type" to "adminLogin", "password" to "secreta")["ok"])
+        // La ventana de Bea pregunta 30 veces por segundo, como en el móvil
+        val tx = java.util.concurrent.atomic.AtomicReference(3000.0)
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val last = java.util.concurrent.atomic.AtomicReference<Map<String, Any?>>(emptyMap())
+        val ui = Thread {
+            while (running.get()) {
+                last.set(call(b, "type" to "update", "id" to pb, "tx" to tx.get(), "ty" to 3000, "vw" to 900, "vh" to 450))
+                Thread.sleep(33)
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            Thread.sleep(8000)                       // que dé tiempo a que se forme cola, si se forma
+            // De anfitrión a invitado
+            var t0 = System.nanoTime()
+            assertTrue(a.adminRun("mass Bea 800").startsWith("Mass"))
+            waitFor("Bea ve su masa nueva", 5.0) { (last.get()["mass"].asI() ?: 0) >= 700 }
+            val down = (System.nanoTime() - t0) / 1e6
+            // De invitado a anfitrión
+            tx.set(100.0)
+            t0 = System.nanoTime()
+            waitFor("el anfitrión recibe la dirección de Bea", 5.0) { runCatching { a.game?.players?.get(pb)?.tx }.getOrNull() == 100.0 }
+            val up = (System.nanoTime() - t0) / 1e6
+            println("RETRASO bajada=${down.toInt()} ms subida=${up.toInt()} ms")
+            assertTrue("bajada $down ms", down < 1000)
+            assertTrue("subida $up ms", up < 1000)
+        } finally { running.set(false); ui.join(1000) }
     }
 
     @Test fun wireChunksBigMessages() {
@@ -199,7 +281,9 @@ class NetTest {
 
         // Expulsar a Bea desde el anfitrión
         assertTrue(a.adminRun("kick Bea fuera").startsWith("Kicked"))
-        waitFor("Bea expulsada") { view(b, pb)["error"] == "kicked" }
+        var lastSeen: Any? = null
+        try { waitFor("Bea expulsada") { val v = view(b, pb); lastSeen = v["error"] ?: v.keys; v["error"] == "kicked" } }
+        catch (e: AssertionError) { throw AssertionError("${e.message}; B respondía $lastSeen; rol ${b.role}; lista: ${a.adminRun("list")}") }
 
         // El ranking llega a los dos
         val pb2 = play(b, "Bea")

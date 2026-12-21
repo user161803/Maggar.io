@@ -680,8 +680,12 @@ class Game(seed: Long = System.nanoTime()) {
     }
 
     // ───── Relevo: todo el estado de la partida, para que otro móvil la continúe ─────
-    /** El estado completo (sin los cerebros de los bots: el nuevo anfitrión les da los suyos). */
-    fun snapshot(): Map<String, Any?> {
+    /**
+     * El estado completo (sin los cerebros de los bots: el nuevo anfitrión les da los suyos).
+     * light: sin comida ni masa suelta (la comida se vuelve a sembrar al restaurar), para mandarlo
+     * por Bluetooth: pasa de ~9 KB a ~1–2 KB.
+     */
+    fun snapshot(light: Boolean = false): Map<String, Any?> {
         fun r(d: Double) = Math.round(d * 10) / 10.0
         return linkedMapOf(
             "now" to now, "counter" to counter,
@@ -689,9 +693,9 @@ class Game(seed: Long = System.nanoTime()) {
             "food_count" to foodCount, "virus_count" to virusCount,
             "pause" to pauseReason?.let { linkedMapOf("reason" to it, "left" to pauseUntil?.let { u -> u - System.currentTimeMillis() / 1000.0 }) },
             "banned" to LinkedHashMap(banned),
-            "food" to food.map { listOf(Math.round(it.x), Math.round(it.y), it.h) },
+            "food" to if (light) emptyList() else food.map { listOf(Math.round(it.x), Math.round(it.y), it.h) },
             "viruses" to viruses.map { listOf(it.id, r(it.x), r(it.y), r(it.m), it.feeds, r(it.vx), r(it.vy), it.shooter) },
-            "ejected" to ejected.map { listOf(it.id, r(it.x), r(it.y), r(it.vx), r(it.vy), it.m, it.color, it.born, it.owner) },
+            "ejected" to if (light) emptyList<Any>() else ejected.map { listOf(it.id, r(it.x), r(it.y), r(it.vx), r(it.vy), it.m, it.color, it.born, it.owner) },
             "players" to players.values.map { p ->
                 linkedMapOf(
                     "id" to p.id, "name" to p.name, "base" to p.baseName, "color" to p.color, "bot" to p.bot, "kind" to p.kind,
@@ -745,6 +749,7 @@ class Game(seed: Long = System.nanoTime()) {
             if (bot && p.kind == "neural") { p.genome = brain.assign(); p.evaluated = true }   // su vida actual ya no cuenta
             players[id] = p
         }
+        while (food.size < foodCount) spawnFood()
         val maxId = maxOf(players.values.flatMap { it.cells }.maxOfOrNull { it.id } ?: 0,
                           viruses.maxOfOrNull { it.id } ?: 0, ejected.maxOfOrNull { it.id } ?: 0)
         counter = maxOf(counter, maxId)

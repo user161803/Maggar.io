@@ -14,11 +14,13 @@ Android 7.0 o superior, servicios de Google Play, Bluetooth encendido (y mejor t
 
 ### Cómo funciona la red
 
-- Quien crea la partida es el **anfitrión**: hace correr el juego (bots incluidos) y la anuncia. Los demás la ven en «Partidas cerca», se conectan y le mandan hacia dónde van; él les devuelve lo que ven 15 veces por segundo (comprimido y troceado si hace falta).
+- Quien crea la partida es el **anfitrión**: hace correr el juego (bots incluidos) y la anuncia. Los demás la ven en «Partidas cerca», se conectan y le mandan hacia dónde van (como mucho 15 veces por segundo); él les devuelve lo que ven 15 veces por segundo (comprimido y troceado si hace falta).
+- **Retraso:** las vistas y las direcciones son «descartables»: si ya hay 2 mensajes en camino hacia un móvil, la siguiente se salta en vez de ponerse a la cola. Así, si el Bluetooth va justo, se ven menos imágenes por segundo pero siempre recientes, en lugar de cada vez más atrasadas. Una división o soltar masa nunca se pierde: si su mensaje se salta, va en el siguiente. La prueba `slowBluetoothKeepsDelayLow` simula un enlace de 15 KB/s con 40 ms y exige menos de 1 s en cada sentido (da ~110 ms). Con el Wi‑Fi encendido en los dos móviles, Nearby pasa la conexión a Wi‑Fi directo, que es mucho más rápido.
 - La clave de la partida (si tiene) no viaja: el anfitrión manda un reto y el móvil responde con una prueba derivada de la clave (PBKDF2 + HMAC). Tras 5 fallos seguidos, ese móvil espera 30 s.
 - La clave de administración tampoco viaja: los comandos se firman en el móvil que los manda (Schnorr, como en Linux) y el anfitrión comprueba la firma, con un número de un solo uso para que no se puedan repetir.
-- **Relevo:** cada segundo el anfitrión manda una copia de la partida a todos. Si desaparece, el siguiente móvil (por orden de llegada) la recupera desde esa copia y se pone a anunciarla; los demás se reconectan a él y conservan sus células. Si el anfitrión sale por el menú, pasa el testigo antes de irse.
+- **Relevo:** cada 2 segundos (y en cuanto entra o sale alguien) el anfitrión manda a todos una copia ligera de la partida, sin la comida, que se vuelve a sembrar (~1–2 KB en vez de ~9 KB). Si desaparece, el siguiente móvil (por orden de llegada) la recupera desde esa copia y se pone a anunciarla; los demás se reconectan a él y conservan sus células. Si el anfitrión sale por el menú, pasa el testigo antes de irse.
 - Mientras haya partida en red, una notificación fija («Partida en marcha») evita que Android corte la conexión al apagar la pantalla. Si el anfitrión pasa a segundo plano, la partida sigue para los demás y su célula queda quieta.
+- Un corte de conexión programado (tras una clave mal, al despedirse…) solo afecta a la conexión para la que se programó: si el mismo móvil vuelve a entrar enseguida, no se le tumba la nueva.
 - El comando `peers` de la consola lista los móviles conectados. Los comandos de IPs (`trust`, `ip`…) no existen en el móvil.
 
 ## Cómo está hecha

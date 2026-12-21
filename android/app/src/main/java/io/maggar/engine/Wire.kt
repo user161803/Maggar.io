@@ -116,8 +116,11 @@ interface Transport {
     fun startDiscovery()
     fun stopDiscovery()
     fun connect(name: String, endpoint: String)
-    /** droppable: se puede descartar si la conexión va atrasada (vistas, instantáneas). */
-    fun send(endpoint: String, frame: ByteArray, droppable: Boolean)
+    /**
+     * droppable: se puede descartar si la conexión va atrasada (vistas, entradas, copias).
+     * Devuelve false si se ha descartado (para reintentarlo luego si importa, p. ej. una división).
+     */
+    fun send(endpoint: String, frame: ByteArray, droppable: Boolean): Boolean
     fun disconnect(endpoint: String)
     fun stopAll()
 }

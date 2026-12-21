@@ -2,7 +2,9 @@ package io.maggar.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,7 +38,6 @@ class MainActivity : Activity() {
         @Volatile private var loop: Thread? = null
         @Volatile private var current: MainActivity? = null
         @Volatile private var serviceOn = false
-        private var askedPermissions = false
     }
 
     private lateinit var web: WebView
@@ -63,8 +64,7 @@ class MainActivity : Activity() {
         val app = applicationContext
         val version = packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
         val h = Host(FileStorage(filesDir), version, deviceName(), NearbyTransport(app),
-                     askPermissions = { fix -> current?.let { a -> a.runOnUiThread {
-                         if (fix == "location") a.openLocationSettings() else a.askPermissions(true) } } })
+                     askPermissions = { fix -> current?.let { a -> a.runOnUiThread { a.fixNetwork(fix) } } })
         host = h
         loop = Thread({
             val dt = 1_000_000_000L / 30
@@ -99,25 +99,68 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Abre los ajustes para encender la ubicación (al volver, onResume reintenta la búsqueda). */
-    fun openLocationSettings() {
-        try { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
-        catch (e: Exception) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+    /** El botón del aviso de la sala: hace lo que arregla ese aviso. */
+    fun fixNetwork(fix: String) {
+        when (fix) {
+            "location" -> openSettings(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            "bluetooth" -> enableBluetooth()
+            "permission" -> askPermissions(true)
+            else -> host?.netChanged()               // «Reintentar»
+        }
     }
 
-    /** Pide los permisos para buscar móviles cerca. Si ya se negaron para siempre, abre los ajustes de la app. */
+    private fun openSettings(action: String) {
+        try { startActivity(Intent(action)) }
+        catch (e: Exception) { openAppSettings() }
+    }
+
+    private fun openAppSettings() {
+        try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+        catch (e: Exception) { e.printStackTrace() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun enableBluetooth() {
+        // Android pregunta «¿Activar Bluetooth?»; si no deja (algunos fabricantes), se abren sus ajustes
+        try { startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 2) }
+        catch (e: Exception) { openSettings(Settings.ACTION_BLUETOOTH_SETTINGS) }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        host?.netChanged()
+    }
+
+    private val permPrefs by lazy { getSharedPreferences("permissions", MODE_PRIVATE) }
+
+    /**
+     * Pide los permisos para buscar móviles cerca. Si Android ya no deja preguntar (se negaron
+     * con «No volver a preguntar», o dos veces), abre los ajustes de la app para darlos a mano.
+     * Lo ya preguntado se guarda en disco: si Android cierra la app (p. ej. al cambiar permisos en
+     * Ajustes), el botón sigue sabiendo que tiene que abrir los ajustes.
+     */
+    @SuppressLint("InlinedApi")      // POST_NOTIFICATIONS solo se usa con SDK ≥ 33
     fun askPermissions(fromButton: Boolean) {
-        val nt = NearbyTransport(applicationContext)
-        val missing = nt.missingPermissions().toMutableList()
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && !askedPermissions)
-            missing.add(android.Manifest.permission.POST_NOTIFICATIONS)
-        if (missing.isEmpty()) return
-        val blocked = askedPermissions && missing.none { shouldShowRequestPermissionRationale(it) }
-        if (fromButton && blocked) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        val missing = NearbyTransport(applicationContext).missingPermissions().toMutableList()
+        val asked = permPrefs.getStringSet("asked", emptySet())!!.toMutableSet()
+        val notif = android.Manifest.permission.POST_NOTIFICATIONS
+        if (missing.isEmpty()) {
+            // La notificación de «partida en marcha» se pide una sola vez, sin insistir
+            if (Build.VERSION.SDK_INT >= 33 && notif !in asked && checkSelfPermission(notif) != PackageManager.PERMISSION_GRANTED) {
+                permPrefs.edit().putStringSet("asked", asked + notif).apply()
+                requestPermissions(arrayOf(notif), 1)
+            }
+            host?.netChanged()
             return
         }
-        askedPermissions = true
+        val blocked = missing.any { it in asked && !shouldShowRequestPermissionRationale(it) }
+        if (blocked) {
+            if (fromButton) openAppSettings()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && notif !in asked && checkSelfPermission(notif) != PackageManager.PERMISSION_GRANTED) missing.add(notif)
+        permPrefs.edit().putStringSet("asked", asked + missing).apply()
         requestPermissions(missing.toTypedArray(), 1)
     }
 

@@ -1,6 +1,8 @@
 package io.maggar.app
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.LocationManager
@@ -34,7 +36,10 @@ class NearbyTransport(private val ctx: Context) : Transport {
     companion object {
         const val SERVICE_ID = "io.maggar.game"
         val STRATEGY: Strategy = Strategy.P2P_STAR
-        const val MAX_IN_FLIGHT = 3            // mensajes «descartables» pendientes antes de saltarse alguno
+        // Con un mensaje ya en camino, los «descartables» (vistas, entradas) se saltan: así nunca se
+        // acumula una cola de vistas viejas y el retraso no crece aunque el Bluetooth vaya justo.
+        const val MAX_IN_FLIGHT = 2
+        const val IN_FLIGHT_EXPIRY_NS = 1_500_000_000L
 
         private const val FINE = Manifest.permission.ACCESS_FINE_LOCATION
         private const val COARSE = Manifest.permission.ACCESS_COARSE_LOCATION
@@ -73,6 +78,12 @@ class NearbyTransport(private val ctx: Context) : Transport {
         return if (locationOk) others else others + listOf(FINE, COARSE)
     }
 
+    /** null = no hay Bluetooth; si no, si está encendido. */
+    @SuppressLint("MissingPermission")
+    private fun bluetoothOn(): Boolean? = try {
+        (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter?.isEnabled
+    } catch (e: Exception) { true }
+
     private fun locationOn(): Boolean = try {
         if (Build.VERSION.SDK_INT >= 28) (ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager).isLocationEnabled
         else @Suppress("DEPRECATION") (Settings.Secure.getInt(ctx.contentResolver, Settings.Secure.LOCATION_MODE) != Settings.Secure.LOCATION_MODE_OFF)
@@ -83,7 +94,17 @@ class NearbyTransport(private val ctx: Context) : Transport {
         if (gms != ConnectionResult.SUCCESS) return Pair("gms",
             "Para jugar con otros móviles hace falta Google Play Services (no lo tienen, por ejemplo, los Huawei recientes). Puedes jugar en este móvil contra los bots.")
         val missing = missingPermissions()
-        if (missing.isEmpty()) return null
+        if (missing.isEmpty()) {
+            when (bluetoothOn()) {
+                null -> return Pair("nobt", "Este móvil no tiene Bluetooth: solo puedes jugar contra los bots.")
+                false -> return Pair("bluetooth", "El Bluetooth está apagado. Enciéndelo para buscar partidas cerca.")
+                true -> {}
+            }
+            // Hasta Android 11, buscar por Bluetooth exige la ubicación encendida
+            if (Build.VERSION.SDK_INT < 31 && !locationOn())
+                return Pair("location", "Activa la ubicación del móvil: en tu versión de Android hace falta para buscar por Bluetooth (Maggar.io no la usa).")
+            return null
+        }
         val onlyPrecise = needFine && granted(COARSE) && missing.all { it == FINE || it == COARSE }
         return Pair("permission", when {
             onlyPrecise -> "Para buscar por Bluetooth, Android pide la ubicación precisa: al dar el permiso elige «Precisa» (Maggar.io no usa tu ubicación)."
@@ -106,7 +127,9 @@ class NearbyTransport(private val ctx: Context) : Transport {
             }
             return
         }
-        describe(e).takeIf { it.isNotEmpty() }?.let { t -> post { it.onError(t, "retry") } }
+        @Suppress("DEPRECATION")
+        val fix = if (code == ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR || code == ConnectionsStatusCodes.STATUS_RADIO_ERROR) "bluetooth" else "retry"
+        describe(e).takeIf { it.isNotEmpty() }?.let { t -> post { it.onError(t, fix) } }
     }
 
     private fun describe(e: Exception): String {
@@ -181,16 +204,17 @@ class NearbyTransport(private val ctx: Context) : Transport {
             }
     }
 
-    override fun send(endpoint: String, frame: ByteArray, droppable: Boolean) {
+    override fun send(endpoint: String, frame: ByteArray, droppable: Boolean): Boolean {
         val now = System.nanoTime()
         synchronized(inFlight) {
             // Lo que lleva más de 3 s sin confirmarse se da por perdido (para no atascarse)
-            inFlight.values.removeIf { now - it.second > 3_000_000_000L }
-            if (droppable && inFlight.values.count { it.first == endpoint } >= MAX_IN_FLIGHT) return   // va atrasado: se salta esta vista
+            inFlight.values.removeIf { now - it.second > IN_FLIGHT_EXPIRY_NS }
+            if (droppable && inFlight.values.count { it.first == endpoint } >= MAX_IN_FLIGHT) return false   // va atrasado: se salta
         }
         val p = Payload.fromBytes(frame)
         synchronized(inFlight) { inFlight[p.id] = Pair(endpoint, now) }
         client.sendPayload(endpoint, p).addOnFailureListener { synchronized(inFlight) { inFlight.remove(p.id) } }
+        return true
     }
 
     override fun disconnect(endpoint: String) {
