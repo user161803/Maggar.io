@@ -789,6 +789,9 @@ class Game(seed: Long = System.nanoTime()) {
             "rank" to (rank.indexOfFirst { it === me } + 1),
             "paused" to pauseInfo(),
             "world" to world.toInt(),
+            // Reloj del juego: la ventana calcula con él la velocidad de cada célula y la sigue
+            // moviendo entre una imagen y la siguiente (si no, en un invitado iría a tirones)
+            "t" to Math.round(now * 1000) / 1000.0,
         )
     }
 

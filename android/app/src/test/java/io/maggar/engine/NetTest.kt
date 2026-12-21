@@ -195,6 +195,8 @@ class NetTest {
         play(a, "Ana")
         val pb = play(b, "Bea")
         assertEquals(true, call(a, "type" to "adminLogin", "password" to "secreta")["ok"])
+        // Que no se la coman los bots mientras se mide (no es lo que se prueba)
+        assertTrue(a.adminRun("god Bea").startsWith("God"))
         // La ventana de Bea pregunta 30 veces por segundo, como en el móvil
         val tx = java.util.concurrent.atomic.AtomicReference(3000.0)
         val running = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -209,7 +211,8 @@ class NetTest {
             Thread.sleep(8000)                       // que dé tiempo a que se forme cola, si se forma
             // De anfitrión a invitado
             var t0 = System.nanoTime()
-            assertTrue(a.adminRun("mass Bea 800").startsWith("Mass"))
+            val out = a.adminRun("mass Bea 800")
+            assertTrue(out, out.startsWith("Mass"))
             waitFor("Bea ve su masa nueva", 5.0) { (last.get()["mass"].asI() ?: 0) >= 700 }
             val down = (System.nanoTime() - t0) / 1e6
             // De invitado a anfitrión

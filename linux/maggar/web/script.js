@@ -413,6 +413,7 @@ function startPlaying(id, name) {
   myName = name;
   view.clear();
   state = null;
+  resetSamples();
   cam.ready = false;
   overlay.classList.add('hidden');
   document.body.classList.add('playing');
@@ -499,6 +500,7 @@ async function netLoop() {
 }
 
 function applyState(s) {
+  noteSample(s);
   state = s;
   if (s.world) worldSize = s.world;   // el administrador puede cambiar el tamaño del mapa
   updatePause(s.paused);
@@ -562,6 +564,7 @@ function startSpectating() {
   specOverview = false;
   view.clear();
   state = null;
+  resetSamples();
   cam.ready = false;
   overlay.classList.add('hidden');
   document.body.classList.add('playing', 'spectating');
@@ -587,6 +590,7 @@ async function specLoop() {
       toast(res.notice);
       $('net-banner').classList.toggle('hidden', !res.reconnecting);
       if (res.players) {
+        noteSample(res);
         state = res;
         if (res.world) worldSize = res.world;
         updatePause(res.paused);
@@ -918,16 +922,56 @@ function shade(hex) {
   return out;
 }
 
-function ent(id, x, y, r, k, seen) {
+// ───────── Movimiento suave aunque lleguen pocas imágenes ─────────
+// En un móvil invitado (por Bluetooth) llegan 15 imágenes por segundo o menos, y a ráfagas. Si cada
+// célula solo se deslizara hasta su última posición, avanzaría y se pararía: tirones. Así que cada
+// una sigue moviéndose a su velocidad entre una imagen y la siguiente (como mucho MAX_AHEAD s) y se
+// corrige poco a poco al llegar la real. La velocidad se mide con el reloj del juego que trae cada
+// imagen («t»); si no lo trae (el servidor de Linux, que en la red de casa ya manda 30 por segundo
+// y sin esperas), se hace como siempre: deslizarse hasta la última posición.
+const MAX_AHEAD = 0.4;
+const MAX_SPEED = 4000;      // más rápido que esto no es moverse, es un salto (p. ej. reaparecer)
+const sample = { t: null, offset: 0, fresh: false, clock: false };
+
+function resetSamples() { sample.t = null; sample.offset = 0; sample.fresh = false; sample.clock = false; }
+
+/** Llega una imagen: ¿es nueva? (un invitado puede devolver la misma varias veces) */
+function noteSample(s) {
+  const now = performance.now() / 1000;
+  sample.clock = typeof s.t === 'number';
+  const t = sample.clock ? s.t : now;
+  if (t === sample.t) return;
+  const d = now - t;   // retraso de llegada (más una constante: los relojes no son el mismo)
+  // Se toma el menor retraso visto (la imagen que llegó más rápido) y se adapta despacio; si el reloj
+  // salta (otra partida, otro anfitrión), se empieza de cero
+  if (sample.t === null || t < sample.t || Math.abs(d - sample.offset) > 2) sample.offset = d;
+  else if (d < sample.offset) sample.offset = d;
+  else sample.offset += (d - sample.offset) * 0.02;
+  sample.t = t;
+  sample.fresh = true;
+}
+
+function ent(id, x, y, r, k, seen, now) {
   let v = view.get(id);
   if (!v) {
-    v = { x, y, r };
+    v = { x, y, r, tx: x, ty: y, tt: sample.t, vx: 0, vy: 0 };
     view.set(id, v);
-  } else {
-    v.x += (x - v.x) * k;
-    v.y += (y - v.y) * k;
-    v.r += (r - v.r) * k;
+  } else if (sample.fresh && v.tt !== sample.t) {
+    // Posición nueva: velocidad = lo que ha avanzado / el tiempo de juego que ha pasado
+    const dt = sample.t - v.tt;
+    let vx = 0, vy = 0;
+    if (sample.clock && dt > 0 && dt < 0.6) {
+      vx = (x - v.tx) / dt; vy = (y - v.ty) / dt;
+      if (Math.hypot(vx, vy) > MAX_SPEED) { vx = 0; vy = 0; }
+    }
+    v.vx = v.vx * 0.3 + vx * 0.7;
+    v.vy = v.vy * 0.3 + vy * 0.7;
+    v.tx = x; v.ty = y; v.tt = sample.t;
   }
+  const ahead = Math.max(0, Math.min(MAX_AHEAD, now - sample.offset - v.tt));
+  v.x += (v.tx + v.vx * ahead - v.x) * k;
+  v.y += (v.ty + v.vy * ahead - v.y) * k;
+  v.r += (r - v.r) * k;
   seen.add(id);
   return v;
 }
@@ -1066,17 +1110,19 @@ function draw(dt) {
 
   const k = 1 - Math.exp(-dt * 16);
   const seen = new Set();
+  const now = performance.now() / 1000;
 
   const cells = [];
   for (const p of state.players) {
     const fill = p.c, stroke = shade(p.c), mine = p.id === playerId;
     for (const [id, x, y, r] of p.cells) {
-      cells.push({ v: ent(id, x, y, r, k, seen), fill, stroke, mine: mine && !spectating,
+      cells.push({ v: ent(id, x, y, r, k, seen, now), fill, stroke, mine: mine && !spectating,
                    name: p.a ? p.n + ' 💤' : p.n, away: !!p.a, shield: !!p.s });
     }
   }
-  const viruses = state.viruses.map(([id, x, y, r]) => ({ virus: true, v: ent(id, x, y, r, k, seen) }));
-  const ejected = state.ejected.map(([id, x, y, color]) => ({ v: ent(id, x, y, EJECT_R, k, seen), color }));
+  const viruses = state.viruses.map(([id, x, y, r]) => ({ virus: true, v: ent(id, x, y, r, k, seen, now) }));
+  const ejected = state.ejected.map(([id, x, y, color]) => ({ v: ent(id, x, y, EJECT_R, k, seen, now), color }));
+  sample.fresh = false;
   for (const id of view.keys()) if (!seen.has(id)) view.delete(id);
 
   // Cámara: centro de mis células y zoom según su tamaño (o lo que mira el espectador)
