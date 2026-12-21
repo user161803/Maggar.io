@@ -10,7 +10,7 @@ App nativa con el mismo juego que la versión de ordenador. Está en pruebas.
 
 ### Qué necesitan los móviles
 
-Android 7.0 o superior, servicios de Google Play, Bluetooth encendido (y mejor también el Wi‑Fi, aunque no esté conectado a ninguna red) y el permiso de «Dispositivos cercanos» (en Android 7–11 se llama «Ubicación»). Todos con la misma versión de la app. Como mucho 8 móviles por partida.
+Android 7.0 o superior, servicios de Google Play, Bluetooth encendido (y mejor también el Wi‑Fi, aunque no esté conectado a ninguna red) la ubicación del móvil activada y los permisos de «Dispositivos cercanos» (Android 12+) y «Ubicación». Según la documentación de Google, desde Android 13 no haría falta la ubicación, pero en móviles reales Google Play Services la sigue exigiendo («Falta el permiso de ubicación»), así que la app la pide siempre; no la usa para nada. Si Nearby rechaza la aproximada, se pide la precisa; si la ubicación está apagada, el botón abre sus ajustes. Todos con la misma versión de la app. Como mucho 8 móviles por partida.
 
 ### Cómo funciona la red
 

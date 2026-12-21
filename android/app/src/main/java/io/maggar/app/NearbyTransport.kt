@@ -3,7 +3,9 @@ package io.maggar.app
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
+import android.provider.Settings
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
@@ -34,13 +36,22 @@ class NearbyTransport(private val ctx: Context) : Transport {
         val STRATEGY: Strategy = Strategy.P2P_STAR
         const val MAX_IN_FLIGHT = 3            // mensajes «descartables» pendientes antes de saltarse alguno
 
+        private const val FINE = Manifest.permission.ACCESS_FINE_LOCATION
+        private const val COARSE = Manifest.permission.ACCESS_COARSE_LOCATION
+        /** Nearby ha dicho que la ubicación aproximada no le basta: hace falta la precisa. */
+        @Volatile private var needFine = false
+
+        /**
+         * Los permisos que se piden. La documentación dice que desde Android 13 basta con
+         * «Dispositivos cercanos», pero en móviles reales Google Play Services sigue exigiendo
+         * la ubicación para buscar por Bluetooth, así que se pide siempre (la app no la usa).
+         */
         fun permissions(): Array<String> = when {
             Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.NEARBY_WIFI_DEVICES)
+                Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.NEARBY_WIFI_DEVICES, FINE, COARSE)
             Build.VERSION.SDK_INT >= 31 -> arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION)
-            Build.VERSION.SDK_INT >= 29 -> arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-            else -> arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)
+                Manifest.permission.BLUETOOTH_CONNECT, FINE, COARSE)
+            else -> arrayOf(FINE, COARSE)
         }
     }
 
@@ -53,17 +64,49 @@ class NearbyTransport(private val ctx: Context) : Transport {
 
     private fun post(f: (Transport.Listener) -> Unit) = exec.execute { listener?.let { l -> try { f(l) } catch (e: Exception) { e.printStackTrace() } } }
 
-    fun missingPermissions(): List<String> =
-        permissions().filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+    private fun granted(p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    /** Con la ubicación aproximada basta (salvo que Nearby diga lo contrario); si falta, se piden las dos juntas. */
+    fun missingPermissions(): List<String> {
+        val others = permissions().filter { it != FINE && it != COARSE && !granted(it) }
+        val locationOk = granted(FINE) || (!needFine && granted(COARSE))
+        return if (locationOk) others else others + listOf(FINE, COARSE)
+    }
+
+    private fun locationOn(): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 28) (ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager).isLocationEnabled
+        else @Suppress("DEPRECATION") (Settings.Secure.getInt(ctx.contentResolver, Settings.Secure.LOCATION_MODE) != Settings.Secure.LOCATION_MODE_OFF)
+    } catch (e: Exception) { true }
 
     override fun problem(): Pair<String, String>? {
         val gms = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(ctx)
         if (gms != ConnectionResult.SUCCESS) return Pair("gms",
             "Para jugar con otros móviles hace falta Google Play Services (no lo tienen, por ejemplo, los Huawei recientes). Puedes jugar en este móvil contra los bots.")
-        if (missingPermissions().isNotEmpty()) return Pair("permission",
-            "Para encontrar partidas cerca, Maggar.io necesita el permiso de «Dispositivos cercanos»" +
-                (if (Build.VERSION.SDK_INT < 31) " (en tu versión de Android se llama «Ubicación»)." else "."))
-        return null
+        val missing = missingPermissions()
+        if (missing.isEmpty()) return null
+        val onlyPrecise = needFine && granted(COARSE) && missing.all { it == FINE || it == COARSE }
+        return Pair("permission", when {
+            onlyPrecise -> "Para buscar por Bluetooth, Android pide la ubicación precisa: al dar el permiso elige «Precisa» (Maggar.io no usa tu ubicación)."
+            Build.VERSION.SDK_INT >= 31 -> "Para encontrar partidas cerca, Maggar.io necesita los permisos de «Dispositivos cercanos» y «Ubicación» (Android los pide para el Bluetooth; la app no usa tu ubicación)."
+            else -> "Para encontrar partidas cerca, Maggar.io necesita el permiso de «Ubicación» (Android lo pide para el Bluetooth; la app no usa tu ubicación)."
+        })
+    }
+
+    /** Falló buscar o anunciar: se explica y se dice qué lo arregla. */
+    private fun fail(e: Exception) {
+        val code = (e as? ApiException)?.statusCode
+        if (code == ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_FINE_LOCATION ||
+            code == ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_COARSE_LOCATION) {
+            if (code == ConnectionsStatusCodes.MISSING_PERMISSION_ACCESS_FINE_LOCATION) needFine = true
+            when {
+                // problem() ya lo dirá con el botón «Dar permiso»
+                missingPermissions().isNotEmpty() -> post { it.onError("Falta el permiso de ubicación (Android lo pide para el Bluetooth).", "permission") }
+                !locationOn() -> post { it.onError("Activa la ubicación del móvil: Android la exige para buscar por Bluetooth (Maggar.io no la usa).", "location") }
+                else -> post { it.onError("Android no deja buscar por Bluetooth sin la ubicación. Revisa que esté activada y que Maggar.io tenga el permiso de ubicación precisa.", "location") }
+            }
+            return
+        }
+        describe(e).takeIf { it.isNotEmpty() }?.let { t -> post { it.onError(t, "retry") } }
     }
 
     private fun describe(e: Exception): String {
@@ -117,14 +160,14 @@ class NearbyTransport(private val ctx: Context) : Transport {
 
     override fun startAdvertising(name: String, info: String) {
         client.startAdvertising(info, SERVICE_ID, lifecycle, AdvertisingOptions.Builder().setStrategy(STRATEGY).build())
-            .addOnFailureListener { e -> describe(e).takeIf { it.isNotEmpty() }?.let { t -> post { it.onError(t) } } }
+            .addOnFailureListener { e -> fail(e) }
     }
 
     override fun stopAdvertising() = client.stopAdvertising()
 
     override fun startDiscovery() {
         client.startDiscovery(SERVICE_ID, discovery, DiscoveryOptions.Builder().setStrategy(STRATEGY).build())
-            .addOnFailureListener { e -> describe(e).takeIf { it.isNotEmpty() }?.let { t -> post { it.onError(t) } } }
+            .addOnFailureListener { e -> fail(e) }
     }
 
     override fun stopDiscovery() = client.stopDiscovery()

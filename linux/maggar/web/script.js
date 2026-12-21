@@ -225,12 +225,12 @@ function renderLobby(l) {
     li.textContent = !l.mobile ? 'Buscando partidas… Si no aparece ninguna, crea una.'
       : net.ok ? 'Buscando partidas cerca (Bluetooth)… Si no aparece ninguna, crea una: los demás la verán.'
       : net.reason;
-    if (l.mobile && !net.ok && (net.fix === 'permission' || net.fix === 'retry')) {
+    if (l.mobile && !net.ok && ['permission', 'location', 'retry'].includes(net.fix)) {
       const fix = document.createElement('button');
       fix.type = 'button';
       fix.className = 'btn-small';
-      fix.textContent = net.fix === 'permission' ? 'Dar permiso' : 'Reintentar';
-      fix.addEventListener('click', () => api({ type: 'permissions' }));
+      fix.textContent = { permission: 'Dar permiso', location: 'Activar ubicación' }[net.fix] || 'Reintentar';
+      fix.addEventListener('click', () => api({ type: 'permissions', fix: net.fix }));
       li.append(' ', fix);
     }
     items.push(li);

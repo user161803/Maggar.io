@@ -23,7 +23,7 @@ class Host(
     val nick: String = "Este móvil",
     private val transport: Transport? = null,
     private val clock: () -> Double = { System.nanoTime() / 1e9 },
-    private val askPermissions: () -> Unit = {},
+    private val askPermissions: (fix: String) -> Unit = {},
 ) : Transport.Listener {
     interface Storage {
         fun read(name: String): String?
@@ -107,6 +107,7 @@ class Host(
     private var epoch = 0
     private val readers = HashMap<String, Wire.Reader>()
     private var netError = ""
+    private var netFix = "retry"
     private var netErrorAt = 0.0
 
     // ───── Anfitrión ─────
@@ -470,8 +471,8 @@ class Host(
 
     override fun onLost(endpoint: String) = synchronized(lock) { found.values.removeIf { it.endpoint == endpoint }; Unit }
 
-    override fun onError(text: String) = synchronized(lock) {
-        netError = text; netErrorAt = clock()
+    override fun onError(text: String, fix: String) = synchronized(lock) {
+        netError = text; netFix = fix; netErrorAt = clock()
         discovering = false
     }
 
@@ -758,7 +759,7 @@ class Host(
         "enter" -> enterGame(data)
         "enterStatus" -> enterStatus()
         "probe" -> mapOf("error" to "bad_addr", "reason" to "En el móvil las partidas se buscan solas por Bluetooth.")
-        "permissions" -> { askPermissions(); netChanged(); mapOf("ok" to true) }
+        "permissions" -> { askPermissions(data["fix"] as? String ?: "permission"); netChanged(); mapOf("ok" to true) }
         "join" -> join(data)
         "leave" -> leavePlayer(data)
         "update" -> update(data)
@@ -774,7 +775,7 @@ class Host(
     private fun netInfo(): Map<String, Any?> {
         val t = transport ?: return mapOf("ok" to false, "reason" to "Este móvil no puede buscar partidas.")
         t.problem()?.let { (code, reason) -> return mapOf("ok" to false, "reason" to reason, "fix" to code) }
-        if (netError.isNotEmpty() && clock() - netErrorAt < 30) return mapOf("ok" to false, "reason" to netError, "fix" to "retry")
+        if (netError.isNotEmpty() && clock() - netErrorAt < 30) return mapOf("ok" to false, "reason" to netError, "fix" to netFix)
         return mapOf("ok" to true)
     }
 

@@ -104,7 +104,8 @@ interface Transport {
         fun onConnectFailed(endpoint: String, reason: String)
         fun onDisconnected(endpoint: String)
         fun onMessage(endpoint: String, frame: ByteArray)
-        fun onError(text: String)
+        /** fix: qué puede arreglarlo («retry», «permission», «location» = encender la ubicación). */
+        fun onError(text: String, fix: String = "retry")
     }
 
     var listener: Listener?

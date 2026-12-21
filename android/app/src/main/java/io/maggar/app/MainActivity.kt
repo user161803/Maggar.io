@@ -63,7 +63,8 @@ class MainActivity : Activity() {
         val app = applicationContext
         val version = packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
         val h = Host(FileStorage(filesDir), version, deviceName(), NearbyTransport(app),
-                     askPermissions = { current?.let { a -> a.runOnUiThread { a.askPermissions(true) } } })
+                     askPermissions = { fix -> current?.let { a -> a.runOnUiThread {
+                         if (fix == "location") a.openLocationSettings() else a.askPermissions(true) } } })
         host = h
         loop = Thread({
             val dt = 1_000_000_000L / 30
@@ -96,6 +97,12 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             e.printStackTrace()          // p. ej. Android no deja arrancarlo desde segundo plano: se reintentará
         }
+    }
+
+    /** Abre los ajustes para encender la ubicación (al volver, onResume reintenta la búsqueda). */
+    fun openLocationSettings() {
+        try { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+        catch (e: Exception) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
     }
 
     /** Pide los permisos para buscar móviles cerca. Si ya se negaron para siempre, abre los ajustes de la app. */

@@ -186,7 +186,7 @@ Una app con el mismo juego, los mismos bots con IA, la misma consola de administ
 
 **Jugar:** crea una partida (con los bots que quieras) y pulsa *Jugar*. Pon el dedo en cualquier sitio y arrástralo: aparece un **joystick** y tu célula va hacia ahí (cuanto más lejos, más recto); al soltar, se para. Con dos dedos haces zoom; **÷** divide tu célula y **W** suelta masa (mantenlo pulsado). El botón *atrás* te lleva al menú; tu célula sigue unos segundos en la partida por si vuelves.
 
-**Con otros móviles:** todos con la misma versión, Bluetooth encendido y el permiso de «Dispositivos cercanos» (la app lo pide; en Android antiguos se llama «Ubicación»). Uno crea la partida y los demás la ven en *Partidas cerca*. Si quien la creó se va o se queda sin batería, otro móvil toma el relevo y la partida sigue. Necesita los servicios de Google Play. Las partidas en red aún no se han probado en móviles reales: si algo falla, cuéntalo.
+**Con otros móviles:** todos con la misma versión, Bluetooth y ubicación encendidos, y los permisos de «Dispositivos cercanos» y «Ubicación» (la app los pide; Android exige la ubicación para buscar por Bluetooth, pero Maggar.io no la usa). Uno crea la partida y los demás la ven en *Partidas cerca*. Si quien la creó se va o se queda sin batería, otro móvil toma el relevo y la partida sigue. Necesita los servicios de Google Play. Las partidas en red aún no se han probado en móviles reales: si algo falla, cuéntalo.
 
 **Administración:** en el menú, *Administración*, con la clave que pusiste al crear la partida. Son los mismos comandos que en el ordenador (`help` para verlos); los de IPs y la clave de entrada aún no aplican.
 

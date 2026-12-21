@@ -125,6 +125,22 @@ class NetTest {
 
     private fun view(h: Host, pid: String) = call(h, "type" to "update", "id" to pid, "tx" to 3000, "ty" to 3000, "vw" to 900, "vh" to 600)
 
+    @Test fun radioErrorsTellWhatFixesThem() {
+        val fixes = mutableListOf<String>()
+        val h = Host(HostTest.MemStorage(), "0.2.0", "Uno", net.transport("x"), askPermissions = { fixes.add(it) })
+        fun netOf() = @Suppress("UNCHECKED_CAST") (call(h, "type" to "lobby")["net"] as Map<String, Any?>)
+        assertEquals(true, netOf()["ok"])
+        h.onError("Activa la ubicación del móvil", "location")
+        assertEquals("location", netOf()["fix"])
+        assertEquals("Activa la ubicación del móvil", netOf()["reason"])
+        // El botón de la pantalla manda el mismo «fix»; tras pulsarlo se vuelve a intentar
+        call(h, "type" to "permissions", "fix" to "location")
+        assertEquals(listOf("location"), fixes)
+        assertEquals(true, netOf()["ok"])
+        call(h, "type" to "permissions")
+        assertEquals(listOf("location", "permission"), fixes)
+    }
+
     @Test fun wireChunksBigMessages() {
         val big = mapOf("t" to "x", "data" to (1..5000).map { listOf(it, it * 1.5, "abc$it") })
         val frames = Wire.encode(big)
